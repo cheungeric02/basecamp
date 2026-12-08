@@ -708,92 +708,105 @@
   ========================================================= */
 
   const LS_KEY = "basecamp.v1";
-  // Build/cache marker. MUST match the sw.js cache number ("basecamp-v<N>"); bump both together.
-  const APP_VERSION = 23;
+  // VERSIONING — two numbers:
+  //  • APP_VERSION = BUILD: integer, +1 on EVERY push, and MUST equal the sw.js cache number ("basecamp-v<N>"); bump both together.
+  //  • Display version (major.minor) = what people see. New feature → next minor (3.1 → 3.2); big overhaul / new era → next major (→ 4.0).
+  //    Small follow-ups & fixes DON'T get a new display version: add a bullet to the top entry and set its v to the new build.
+  //  PATCH_NOTES: newest-first, ONE entry per display version: { v:<last build in that version>, ver:"3.2", date, title, notes:[] }.
+  //  The top entry's v must always === APP_VERSION. What's New pops up only when the DISPLAY version changes.
+  const APP_VERSION = 24;
   // Namespaced so it doesn't collide with other apps sharing this github.io origin's localStorage.
   const SEEN_VER_KEY = "basecamp_lastSeenVer";
-  // Update history, newest-first. Each: { v, date:"YYYY-MM-DD", title, notes:[...] }.
   const PATCH_NOTES = [
-    { v: 23, date: "2026-10-13", title: "No more duplicate names", notes: [
+    { v: 24, ver: "3.2", date: "2026-12-08", title: "A simpler menu", notes: [
+      "The Roles & Responsibilities tab is gone to keep the menu simpler. Any roles you'd added are still saved, just hidden.",
+      "New version numbers: you'll now see Basecamp 3.2 (with a small build number beside it in Settings). Small fixes no longer bump the version."
+    ] },
+    { v: 23, ver: "3.1", date: "2026-10-13", title: "One person, one name", notes: [
+      "First names and full names are now treated as the same person everywhere — “Eric” and “Eric Cheung” are one profile.",
+      "The Activity tracker combines everyone's edits under one name instead of splitting them.",
+      "Photos, carpool groups and the “Who are you?” picker recognise you whichever way your name was typed. Nothing is deleted.",
       "When you pick who you are, typing just your first name now links you to your existing profile instead of starting a new one.",
       "Adding someone whose first name is already on the trip asks “Is this the same person?” — say yes and they stay one profile (with their full name).",
       "Adding a new person suggests full names from your other trips, so everyone's spelled the same everywhere.",
       "You can't rename someone to a name another person already has."
     ] },
-    { v: 22, date: "2026-10-13", title: "One person, one name", notes: [
-      "First names and full names are now treated as the same person everywhere — “Eric” and “Eric Cheung” are one profile.",
-      "The Activity tracker combines everyone's edits under one name instead of splitting them.",
-      "Photos, carpool groups and the “Who are you?” picker recognise you whichever way your name was typed. Nothing is deleted."
-    ] },
-    { v: 21, date: "2026-10-13", title: "Personal lists & offline saving", notes: [
+    { v: 21, ver: "3.0", date: "2026-10-13", title: "Personal lists & offline saving", notes: [
       "Your personal packing list now follows you, whichever way your name is spelled or which device you use.",
       "Lists saved under two spellings of your name are combined into one — nothing is dropped.",
       "Edits made with no signal are kept and merged when you reconnect, instead of being overwritten."
     ] },
-    { v: 20, date: "2026-10-10", title: "Shopping list spacing on phones", notes: [
-      "Fixed shopping rows on narrower phones where the price / “+ add price” button got bumped onto its own line — it now stays next to the item.",
-      "Very long item names now wrap neatly instead of running into the buttons.",
-      "Lists also lay out better on tablets and other mid-size screens." ] },
-    { v: 19, date: "2026-09-22", title: "Weather offline + packing layout fix", notes: [
-      "The last forecast is now saved on your device, so weather still shows something when you're offline (e.g. at the campsite with no signal).",
-      "Fixed a desktop bug where packing items with several people assigned got squished into one word per line." ] },
-    { v: 18, date: "2026-09-21", title: "Settings easier to find", notes: [
-      "Settings is now a normal item in the menu on desktop too, not just on phones — no more hunting for it." ] },
-    { v: 17, date: "2026-09-21", title: "Patch Notes & What’s New", notes: [
+    { v: 20, ver: "2.9", date: "2026-10-10", title: "Patch Notes & What’s New", notes: [
       "Added a Patch Notes list in Settings so you can see everything that’s changed.",
-      "A one-time “What’s New” popup now shows what’s changed since you last opened the app." ] },
-    { v: 16, date: "2026-09-16", title: "Clearer locked trips", notes: [
-      "Locked trips now show their name (with a 🔒) in the trip switcher instead of all reading “Locked trip”.",
-      "Tidied up some unused internal code." ] },
-    { v: 15, date: "2026-08-27", title: "Smarter packing % & Budget settle-up", notes: [
+      "A one-time “What’s New” popup now shows what’s changed since you last opened the app.",
+      "Settings is now a normal item in the menu on desktop too, not just on phones.",
+      "The last forecast is saved on your device, so weather still shows something when you're offline.",
+      "Fixed a desktop bug where packing items with several people assigned got squished into one word per line.",
+      "Fixed shopping rows on narrower phones where the price button got bumped onto its own line; long item names wrap neatly; better layout on tablets."
+    ] },
+    { v: 16, ver: "2.8", date: "2026-09-16", title: "Smarter packing % & Budget settle-up", notes: [
       "The Overview packing bar now counts your personal list along with the group’s.",
-      "Added a “Settled up” button in Budget to record a payment and clear it from who-owes-whom." ] },
-    { v: 14, date: "2026-08-16", title: "Fairer group packing", notes: [
+      "Added a “Settled up” button in Budget to record a payment and clear it from who-owes-whom.",
+      "Locked trips now show their name (with a 🔒) in the trip switcher instead of all reading “Locked trip”."
+    ] },
+    { v: 14, ver: "2.7", date: "2026-08-16", title: "Fairer group packing", notes: [
       "Shared items now track how many are needed and who’s bringing how many.",
-      "An item only shows as done once everyone assigned has packed their part." ] },
-    { v: 13, date: "2026-08-16", title: "Weather & receipt upgrades", notes: [
+      "An item only shows as done once everyone assigned has packed their part."
+    ] },
+    { v: 13, ver: "2.6", date: "2026-08-16", title: "Receipts & weather detail", notes: [
+      "Add receipt photos to expenses — one photo can cover several purchases.",
       "Tap a forecast day to see it hour by hour, with an icon on each hour.",
-      "One receipt photo can now cover several purchases.",
-      "Added a Park office card to the Info tab." ] },
-    { v: 12, date: "2026-08-15", title: "Budget fixes", notes: [
-      "Add receipt photos to expenses.",
-      "Fixed shopping prices being lost after checking an item off.",
-      "Fixed a misleading carpool seat count." ] },
-    { v: 11, date: "2026-08-14", title: "Offline & daylight", notes: [
+      "Added a Park office card to the Info tab.",
+      "Fixed shopping prices being lost after checking an item off, and a misleading carpool seat count."
+    ] },
+    { v: 11, ver: "2.5", date: "2026-08-14", title: "Offline & daylight", notes: [
       "Works offline and installs as an app.",
       "New Daylight card with a live sun position, plus a “trail to camp” countdown.",
-      "Shopping groups by store, checked items sink to a Done section, and the schedule shows 12-hour times." ] },
-    { v: 10, date: "2026-08-07", title: "Expressive weather", notes: [
+      "Shopping groups by store, checked items sink to a Done section, and the schedule shows 12-hour times."
+    ] },
+    { v: 10, ver: "2.4", date: "2026-08-07", title: "Expressive weather", notes: [
       "Full-box animated weather scenes and livelier icons.",
-      "Guest photos on the Guests tab." ] },
-    { v: 9, date: "2026-08-07", title: "More planning tools", notes: [
+      "Guest photos on the Guests tab."
+    ] },
+    { v: 9, ver: "2.3", date: "2026-08-07", title: "More planning tools", notes: [
       "New “Things to Do” tab that suggests notable spots nearby.",
       "Added a carpool coordinator and a “Your Jobs” summary on the Overview.",
-      "Smarter Schedule with now / up-next and weather headers." ] },
-    { v: 8, date: "2026-07-31", title: "Meals ↔ Shopping", notes: [
+      "Smarter Schedule with now / up-next and weather headers."
+    ] },
+    { v: 8, ver: "2.2", date: "2026-07-31", title: "Meals ↔ Shopping", notes: [
       "Meal ingredients now sync straight to the Shopping list.",
-      "Shopping categories are collapsible and split Food from Drinks." ] },
-    { v: 7, date: "2026-07-31", title: "Info tab overhaul", notes: [
+      "Shopping categories are collapsible and split Food from Drinks."
+    ] },
+    { v: 7, ver: "2.1", date: "2026-07-31", title: "Info tab overhaul", notes: [
       "Info tab now shows the forecast, check-in/out times, and park & emergency info.",
-      "Warmer, higher-contrast dark theme." ] },
-    { v: 6, date: "2026-07-30", title: "A fresh look", notes: [
+      "Warmer, higher-contrast dark theme."
+    ] },
+    { v: 6, ver: "2.0", date: "2026-07-30", title: "A fresh look", notes: [
       "Full Material 3 visual redesign across the app.",
-      "Added a Settings page and Backup/Restore." ] },
-    { v: 5, date: "2026-07-30", title: "Trips & privacy", notes: [
+      "Added a Settings page and Backup/Restore."
+    ] },
+    { v: 5, ver: "1.4", date: "2026-07-30", title: "Trips & privacy", notes: [
       "Per-trip password lock and a “who are you?” name picker.",
-      "Per-trip activity tracker; the browser tab title follows the active trip." ] },
-    { v: 4, date: "2026-07-23", title: "Countdown", notes: [
+      "Per-trip activity tracker; the browser tab title follows the active trip."
+    ] },
+    { v: 4, ver: "1.3", date: "2026-07-23", title: "Countdown", notes: [
       "Added a days-to-go countdown to the Overview.",
-      "Fixed cramped meal rows on mobile." ] },
-    { v: 3, date: "2026-07-22", title: "Weather & personal packing", notes: [
+      "Fixed cramped meal rows on mobile."
+    ] },
+    { v: 3, ver: "1.2", date: "2026-07-22", title: "Weather & personal packing", notes: [
       "Added live weather (Open-Meteo) and an admin activity tracker.",
-      "Personal packing lists per person; items can have multiple bringers." ] },
-    { v: 2, date: "2026-07-22", title: "Sharing & mobile", notes: [
+      "Personal packing lists per person; items can have multiple bringers."
+    ] },
+    { v: 2, ver: "1.1", date: "2026-07-22", title: "Sharing & mobile", notes: [
       "Live collaboration so the whole group shares one plan.",
-      "Mobile bottom tab bar, inline person pickers, and shopping prices that split into the budget." ] },
-    { v: 1, date: "2026-07-22", title: "First launch", notes: [
-      "The original Bon Echo trip planner: meals, shopping, packing, roles, schedule, guests, and budget." ] }
+      "Mobile bottom tab bar, inline person pickers, and shopping prices that split into the budget."
+    ] },
+    { v: 1, ver: "1.0", date: "2026-07-22", title: "First launch", notes: [
+      "The original Bon Echo trip planner: meals, shopping, packing, roles, schedule, guests, and budget."
+    ] }
   ];
+  const APP_DISPLAY = PATCH_NOTES[0].ver;
+  function verOfBuild(b) { for (let i = PATCH_NOTES.length - 1; i >= 0; i--) { if (PATCH_NOTES[i].v >= b) return PATCH_NOTES[i].ver; } return APP_DISPLAY; }
   const uid = (() => { let n = 0; return () => (Date.now().toString(36) + (n++).toString(36) + Math.floor(Math.random()*1e6).toString(36)); })();
 
   /* ---------- Icons ---------- */
@@ -846,7 +859,6 @@
     { id: "weather", label: "Info", short: "Info", icon: I.infoTab },
     { id: "meals", label: "Meals", short: "Meals", icon: I.meals },
     { id: "shopping", label: "Shopping", icon: I.shopping },
-    { id: "roles", label: "Roles", icon: I.roles },
     { id: "schedule", label: "Schedule", icon: I.schedule },
     { id: "todo", label: "Things to Do", short: "Explore", icon: I.explore },
     { id: "packing", label: "Packing", icon: I.packing },
@@ -1398,7 +1410,7 @@
   function patchEntryHtml(e, isCurrent) {
     return '<div class="patch-entry'+(isCurrent?" current":"")+'">' +
       '<div class="patch-entry-head">' +
-        '<span class="patch-v">v'+esc(String(e.v))+'</span>' +
+        '<span class="patch-v">'+esc(e.ver)+'</span>' +
         (isCurrent?'<span class="patch-badge">Current</span>':"") +
         '<span class="patch-date">'+esc(fmtDate(e.date)||e.date)+'</span>' +
       '</div>' +
@@ -1407,7 +1419,7 @@
     '</div>';
   }
   function readSeenVer() {
-    try { const v = localStorage.getItem(SEEN_VER_KEY); if (v == null) return null; const n = parseInt(v, 10); return isNaN(n) ? null : n; }
+    try { const v = localStorage.getItem(SEEN_VER_KEY); if (v == null) return null; const n = parseFloat(v); return isNaN(n) ? null : n; }
     catch (e) { return null; }
   }
   function writeSeenVer(v) { try { localStorage.setItem(SEEN_VER_KEY, String(v)); } catch (e) {} }
@@ -1429,9 +1441,10 @@
     const seen = readSeenVer();
     let entries;
     if (seen == null) entries = PATCH_NOTES.slice(0, 1);         // existing user, pre-feature: latest only
-    else if (seen < APP_VERSION) entries = PATCH_NOTES.filter(e => e.v > seen); // delta since last seen
+    else if (seen < APP_VERSION) { const lastVer = verOfBuild(seen);   // delta since last seen — only NEW display versions
+      entries = PATCH_NOTES.filter(e => e.v > seen && e.ver !== lastVer); }
     else return;                                                 // already up to date
-    // Stamp the version the moment we decide to show it, so it appears exactly once.
+    // Stamp the BUILD the moment we decide, so it appears exactly once (small builds just update the key quietly).
     writeSeenVer(APP_VERSION);
     if (entries && entries.length) showWhatsNew(entries);
   }
@@ -1542,10 +1555,11 @@
       (isAdmin() ? '<button class="btn" data-action="import">'+I.upload+' Restore from backup</button>' : "") +
       '<button class="btn" data-action="admin">'+I.lock+' Admin'+(isAdmin()?" — unlocked":"")+'</button>' +
       '</div>';
-    html += '<div class="section-title" style="margin-top:18px"><h3>Patch Notes</h3><span class="label">v'+esc(String(APP_VERSION))+'</span></div>';
+    html += '<div class="section-title" style="margin-top:18px"><h3>Patch Notes</h3><span class="label">'+esc(APP_DISPLAY)+'</span></div>';
     html += '<div class="card card-pad"><div class="patch-list">' +
       PATCH_NOTES.map(e => patchEntryHtml(e, e.v === APP_VERSION)).join("") +
       '</div></div>';
+    html += '<div style="text-align:center;color:var(--muted);font-size:.8rem;margin:18px 0 6px">Basecamp '+esc(APP_DISPLAY)+' <span style="opacity:.6">· build '+APP_VERSION+'</span></div>';
     return html;
   }
 
@@ -1574,7 +1588,7 @@
     const el = document.getElementById("content");
     if (trip && trip.lockHash && !isTripUnlocked(trip)) { el.innerHTML = lockScreen(trip); return; }
     const map = { overview: secOverview, weather: secWeather, meals: secMeals, shopping: secShopping,
-      roles: secRoles, schedule: secSchedule, todo: secTodo, packing: secPacking, guests: secGuests, budget: secBudget, notes: secNotes, tracker: secTracker, settings: secSettings };
+      schedule: secSchedule, todo: secTodo, packing: secPacking, guests: secGuests, budget: secBudget, notes: secNotes, tracker: secTracker, settings: secSettings };
     el.innerHTML = (map[ui.section] || secOverview)(trip);
     if (ui.section === "notes") wireNotes(trip);
     if (ui.section === "meals") wireMeals();
@@ -1761,18 +1775,17 @@
       return '<div class="card card-pad section-block" style="display:flex;align-items:center;gap:14px;background:var(--accent-soft)">' +
         '<span class="avatar" style="width:40px;height:40px">?</span>' +
         '<div style="flex:1;min-width:0"><div class="row-title">See what you\'re on the hook for</div>' +
-        '<div class="row-sub">Pick who you are — your roles, items to buy and gear to bring show up here.</div></div>' +
+        '<div class="row-sub">Pick who you are — your items to buy and gear to bring show up here.</div></div>' +
         '<button class="btn primary sm" data-action="change-who">Choose your name</button></div>';
     }
     const mid = myPersonId(trip);
-    const roles = mid ? trip.roles.filter(r => r.personId === mid) : [];
     const shop = mid ? trip.shopping.filter(s => !s.gotIt && (s.assignedIds||[]).indexOf(mid) >= 0) : [];
     const gear = mid ? trip.packing.filter(p => !p.packed && (p.personIds||[]).indexOf(mid) >= 0) : [];
     const mine = myPersonalList(trip) || [];
     const personalLeft = mine.filter(x => !x.packed).length;
     const g = mid ? trip.guests.find(x => x.personId === mid) : null;
     const driving = !!(g && g.driver);
-    const total = roles.length + shop.length + gear.length + personalLeft;
+    const total = shop.length + gear.length + personalLeft;
 
     const jobRow = (icon, label, sample, pillTxt, tone, section) =>
       '<button class="row-item" data-action="nav" data-section="'+section+'" style="width:100%;text-align:left;background:none;border-left:none;border-right:none;border-top:none;cursor:pointer">' +
@@ -1782,7 +1795,6 @@
     const preview = (arr, field) => { const names = arr.map(x=>x[field]); const head = names.slice(0,3).join(", "); return head + (names.length>3?" +"+(names.length-3)+" more":""); };
 
     let body = "";
-    if (roles.length) body += jobRow(I.roles, roles.length===1?"1 role":roles.length+" roles", preview(roles,"title"), String(roles.length), "info", "roles");
     if (shop.length)  body += jobRow(I.shopping, shop.length+" thing"+(shop.length===1?"":"s")+" to buy", preview(shop,"item"), String(shop.length), "ember", "shopping");
     if (gear.length)  body += jobRow(I.packing, gear.length+" group item"+(gear.length===1?"":"s")+" to bring", preview(gear,"item"), String(gear.length), "ember", "packing");
     if (personalLeft) body += jobRow(I.packing, personalLeft+" personal item"+(personalLeft===1?"":"s")+" to pack", "Your own bag", String(personalLeft), "accent", "packing");
@@ -3092,7 +3104,7 @@
     } }); },
     "edit-guest": (el) => { const t = activeTrip(); const pid = el.dataset.id; const person = findById(t.people, pid); let g = t.guests.find(x=>x.personId===pid); if(!g){ g = {id:uid(), personId:pid, rsvp:"", departure:"", carpool:"", driver:false, seats:"", meetPoint:""}; t.guests.push(g); }
       openForm({ title:"Edit "+person.name, fields:[{key:"name",label:"Name",type:"text",required:true},{key:"photo",label:"Photo",type:"photo",initials:initials(person.name),hint:"Auto-shrunk to a small avatar and shown across the app."}].concat(guestFields()), values:Object.assign({name:person.name, photo:person.photo||""}, g), onSubmit: v => { const nm = cleanName(v.name) || person.name; const dup = t.people.find(p => p.id !== pid && normName(p.name) === normName(nm)); if (dup) toast(dup.name+" is already on this trip — name not changed"); else person.name = nm; person.photo = v.photo||""; g.departure=v.departure; g.carpool=v.carpool; g.driver=v.driver; g.seats=v.seats; g.meetPoint=v.meetPoint; save(); logActivity("updated "+person.name+"’s details"); render(); toast("Saved"); }, onDelete: () => ACTIONS["del-person"]({dataset:{id:pid}}) }); },
-    "del-person": (el) => { const t = activeTrip(); const pid = el.dataset.id; const person = findById(t.people, pid); confirmDialog("Remove "+person.name+"?", "This removes them from the crew and unassigns them from roles, meals and packing.", () => {
+    "del-person": (el) => { const t = activeTrip(); const pid = el.dataset.id; const person = findById(t.people, pid); confirmDialog("Remove "+person.name+"?", "This removes them from the crew and unassigns them from meals and packing.", () => {
         t.people = t.people.filter(p=>p.id!==pid); t.guests = t.guests.filter(g=>g.personId!==pid);
         t.roles.forEach(r=>{ if(r.personId===pid) r.personId=""; }); t.meals.forEach(m=>{ if(m.personId===pid) m.personId=""; }); t.packing.forEach(p=>{ if(p.personId===pid) p.personId=""; });
         t.budget.forEach(e=>{ if(e.paidBy===pid) e.paidBy=""; if(e.splitAmong) e.splitAmong=e.splitAmong.filter(x=>x!==pid); });
