@@ -3780,14 +3780,24 @@
       onSubmit: async v => { try { const h = await sha256hex(v.pw); if (h === t.lockHash) { unlockTrip(t.id); state.activeId = t.id; wxMem = {}; saveLocal(); ui.section = "overview"; render(); toast("Unlocked"); } else { toast("Incorrect password"); promptTripPassword(t); } } catch (e) { console.warn("trip unlock failed", e); toast("Something went wrong — please try again"); } }
     });
   }
+  function withTripPassword(t, title, submitLabel, onOk) {
+    if (!t.lockHash || isAdmin()) { onOk(); return; }
+    openForm({ title: title, submitLabel: submitLabel,
+      fields: [{ key:"pw", label:"Enter this trip's password", type:"password", required:true }],
+      onSubmit: async v => { try { if (await sha256hex(v.pw) === t.lockHash) onOk(); else toast("That's not the current password"); } catch (e) { console.warn("trip password check failed", e); toast("Something went wrong — please try again"); } }
+    });
+  }
   function openTripLockManager(t) {
     if (t.lockHash) {
+      const admin = isAdmin();
       openForm({ title: "Trip password", submitLabel: "Save",
-        fields: [
+        fields: (admin ? [] : [
+          { key:"current", label:"Current password", type:"password", required:true }
+        ]).concat([
           { key:"pw", label:"New password", type:"password", placeholder:"Leave blank to keep the current one" },
           { key:"remove", label:"Remove lock", type:"checkbox", checkLabel:"Remove the password (make this trip open to everyone)" }
-        ],
-        onSubmit: async v => { try { if (v.remove) { delete t.lockHash; save(); render(); toast("Lock removed — trip is open"); return; } if (v.pw) { const h = await sha256hex(v.pw); t.lockHash = h; unlockTrip(t.id); save(); render(); toast("Password updated"); } else { toast("No changes made"); } } catch (e) { console.warn("trip password change failed", e); toast("Something went wrong — please try again"); } }
+        ]),
+        onSubmit: async v => { try { if (!admin && await sha256hex(v.current) !== t.lockHash) { toast("That's not the current password"); return; } if (v.remove) { delete t.lockHash; save(); render(); toast("Lock removed — trip is open"); return; } if (v.pw) { const h = await sha256hex(v.pw); t.lockHash = h; unlockTrip(t.id); save(); render(); toast("Password updated"); } else { toast("No changes made"); } } catch (e) { console.warn("trip password change failed", e); toast("Something went wrong — please try again"); } }
       });
     } else {
       openForm({ title: "Lock this trip", submitLabel: "Lock trip",
@@ -3819,6 +3829,7 @@
   }
   function editTrip() {
     const t = activeTrip();
+    if (t && t.lockHash && !isTripUnlocked(t)) { promptTripPassword(t); return; }
     const fields = tripFields.concat([]);
     openForm({ title:"Trip details", fields: fields, values: t, onSubmit: v => {
       Object.assign(t, { name:v.name, location:v.location, site:v.site, parkPhone:v.parkPhone, startDate:v.startDate, endDate:v.endDate, checkin:v.checkin, checkout:v.checkout, lat:v.lat, lon:v.lon });
@@ -3828,7 +3839,7 @@
     if (state.trips.length > 1) {
       const foot = document.querySelector("#overlay .modal-foot");
       if (foot) { const b = document.createElement("button"); b.type="button"; b.className="btn danger"; b.style.marginRight="auto";
-        b.textContent = "Delete trip"; b.addEventListener("click", () => { closeModal(); confirmDialog("Delete "+t.name+"?", "This permanently removes the trip and all its data for everyone.", () => { const delId = t.id; logActivity("deleted trip “"+t.name+"”"); state.trips = state.trips.filter(x=>x.id!==delId); state.activeId = state.trips[0].id; ui.section="overview"; delete pending[delId]; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.removeTrip(delId); render(); toast("Trip deleted"); }); });
+        b.textContent = "Delete trip"; b.addEventListener("click", () => { closeModal(); withTripPassword(t, "Delete "+t.name, "Continue", () => confirmDialog("Delete "+t.name+"?", "This permanently removes the trip and all its data for everyone.", () => { const delId = t.id; logActivity("deleted trip “"+t.name+"”"); state.trips = state.trips.filter(x=>x.id!==delId); state.activeId = state.trips[0].id; ui.section="overview"; delete pending[delId]; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.removeTrip(delId); render(); toast("Trip deleted"); })); });
         foot.insertBefore(b, foot.firstChild); }
     }
     // add a lock / password control into the modal footer
