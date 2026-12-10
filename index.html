@@ -737,10 +737,17 @@
   //    Small follow-ups & fixes DON'T get a new display version: add a bullet to the top entry and set its v to the new build.
   //  PATCH_NOTES: newest-first, ONE entry per display version: { v:<last build in that version>, ver:"3.2", date, title, notes:[] }.
   //  The top entry's v must always === APP_VERSION. What's New pops up only when the DISPLAY version changes.
-  const APP_VERSION = 26;
+  const APP_VERSION = 27;
   // Namespaced so it doesn't collide with other apps sharing this github.io origin's localStorage.
   const SEEN_VER_KEY = "basecamp_lastSeenVer";
   const PATCH_NOTES = [
+    { v: 27, ver: "3.4", date: "2026-12-10", title: "Safer & smoother", notes: [
+      "Shows when your changes are still waiting to upload, and tells you once they're saved.",
+      "Locked trips stay locked: changing or removing a password, or deleting a locked trip, now needs the password.",
+      "Can't remove someone who still has money on the trip — settle up first. Removing someone else now cleans up their packing and assignments.",
+      "Opens faster on weak signal, and buttons are easier to tap.",
+      "Fixed: adding an idea on a brand-new trip."
+    ] },
     { v: 26, ver: "3.3", date: "2026-12-10", title: "Your photo follows you", notes: [
       "Profile photos now belong to the person, not the trip — add or change yours once and it shows on every trip you're on.",
       "Joining a new trip? Your photo is already there.",
