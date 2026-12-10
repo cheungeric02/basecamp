@@ -983,6 +983,7 @@
       Object.keys(pending).forEach(k => { pending[k] = ""; });
       try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (e2) {}
     }
+    updateSyncStatus();
   }
   const SEED_KEY = "basecamp.seedTrip";
   function isPlaceholder(id) { try { return localStorage.getItem(SEED_KEY) === id; } catch (e) { return false; } }
@@ -1019,6 +1020,38 @@
       if (again) flushTrip(id);
     }).catch(e => { flushState[id] = null; console.warn("[Basecamp] sync write failed — will retry", e); });
   }
+
+  /* ---------- Sync status line (sidebar + Settings) ----------
+     Truthful: "all saved" only once the server has every edit (nothing left in `pending`). */
+  const SYNC_WAIT_COLOR = "#d9822b";
+  let syncWasWaiting = false, syncRetryTimer = null;
+  function syncStatus() {
+    const live = !!(window.BCsync && window.BCsync.ready);
+    if (!live) return { state: "local", color: "var(--muted)", text: "Local only (this device)" };
+    const waiting = Object.keys(pending).some(id => !isPlaceholder(id));
+    if (!waiting) return { state: "saved", color: "var(--accent)", text: "All changes saved — shared with your group" };
+    return { state: "waiting", color: SYNC_WAIT_COLOR,
+      text: "Changes waiting to upload…" + (navigator.onLine === false ? " — will send when you're back online" : "") };
+  }
+  // Track waiting → saved (one toast) and keep a single 30 s retry running while anything is unsent.
+  function noteSyncState(st) {
+    if (syncWasWaiting && st.state === "saved") toast("All changes uploaded");
+    syncWasWaiting = st.state === "waiting";
+    if (syncWasWaiting && !syncRetryTimer) syncRetryTimer = setInterval(flushPending, 30000);
+    else if (!syncWasWaiting && syncRetryTimer) { clearInterval(syncRetryTimer); syncRetryTimer = null; }
+  }
+  function syncStatusHtml() {
+    const st = syncStatus(); noteSyncState(st);
+    return '<span data-sync-dot style="width:8px;height:8px;border-radius:50%;flex:none;background:'+st.color+'"></span><span data-sync-text style="min-width:0">'+esc(st.text)+'</span>';
+  }
+  // Cheap targeted update of the status line(s) without a full re-render.
+  function updateSyncStatus() {
+    const st = syncStatus(); noteSyncState(st);
+    document.querySelectorAll("[data-sync-dot]").forEach(el => { el.style.background = st.color; });
+    document.querySelectorAll("[data-sync-text]").forEach(el => { el.textContent = st.text; });
+  }
+  window.addEventListener("online", () => { updateSyncStatus(); flushPending(); });
+  window.addEventListener("offline", updateSyncStatus);
 
   // ----- 3-way merge (base = common ancestor, l = ours, r = theirs). Never drops data:
   // one side deleting while the other edits keeps the edit; true conflicts go to ours.
@@ -1506,7 +1539,6 @@
   }
   function renderSidebar(trip) {
     const c = counts(trip);
-    const live = !!(window.BCsync && window.BCsync.ready);
     const navList = NAV.concat(isAdmin() ? [{ id:"tracker", label:"Tracker", short:"Tracker", icon:I.tracker }] : []).concat([{ id:"settings", label:"Settings", short:"Settings", icon:I.settings }]);
     return '<aside class="sidebar">' +
       '<div class="trip-switch">' +
@@ -1528,14 +1560,12 @@
         themeSeg() +
         '<button class="btn sm" data-action="admin" title="Admin / activity tracker">'+I.lock+' Admin'+(isAdmin()?" (on)":"")+'</button>' +
         '<div class="label" style="width:100%;margin-top:8px;display:flex;align-items:center;gap:7px;text-transform:none;letter-spacing:.02em">' +
-          '<span style="width:8px;height:8px;border-radius:50%;flex:none;background:'+(live?"var(--accent)":"var(--muted)")+'"></span>' +
-          (live ? "Live sync on — shared with your group" : "Local only (this device)") + '</div>' +
+          syncStatusHtml() + '</div>' +
         '<div class="label" style="width:100%;margin-top:4px;text-transform:none;letter-spacing:.02em">You: <b style="color:var(--ink)">'+esc(myName(activeTrip())||"—")+'</b> · <button data-action="change-who" style="background:none;border:none;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-decoration:underline">change</button></div>' +
       '</div>' +
     '</aside>';
   }
   function secSettings(trip) {
-    const live = !!(window.BCsync && window.BCsync.ready);
     const selStyle = "width:100%;padding:11px 16px;border:1px solid var(--border-strong);border-radius:999px;background:var(--surface-2);color:var(--ink);font-weight:600";
     let html = pageHead("Settings", "Trips, your name, backups and appearance.", "");
     html += '<div class="section-title"><h3>Trip</h3></div>';
@@ -1551,7 +1581,7 @@
     html += '<div class="card card-pad" style="display:flex;align-items:center;gap:12px">' +
       avatarByName(trip, whoAmI()||"?") +
       '<div style="flex:1;min-width:0"><div class="row-title">'+esc(myName(trip)||"Tap Change to set your name")+'</div>' +
-      '<div class="row-sub" style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:50%;background:'+(live?"var(--accent)":"var(--muted)")+'"></span>'+(live?"Live sync on — shared with your group":"Local only (this device)")+'</div></div>' +
+      '<div class="row-sub" style="display:flex;align-items:center;gap:6px">'+syncStatusHtml()+'</div></div>' +
       '<button class="btn sm" data-action="change-who">Change</button></div>';
     html += '<div class="section-title" style="margin-top:18px"><h3>Appearance</h3></div>';
     html += '<div class="card card-pad" style="display:flex;align-items:center;justify-content:space-between;gap:12px"><span style="font-weight:600">Theme</span>'+themeSeg()+'</div>';
@@ -4035,7 +4065,7 @@
         clearActivity() { return remove(ref(db, "activity")); },
         removeActivityKeys(keys) { try { return Promise.all((keys || []).map(k => remove(ref(db, "activity/" + k)))); } catch (e) { return Promise.reject(e); } }
       };
-      if (window.__bcApp) window.__bcApp.refresh(); // reflect "Live sync on"
+      if (window.__bcApp) window.__bcApp.refresh(); // reflect the live sync status
       // Whenever we (re)connect, upload any edits made while offline or before the app was closed.
       onValue(ref(db, ".info/connected"), s => { if (s.val() === true && window.__bcApp && window.__bcApp.flushPending) window.__bcApp.flushPending(); });
       let seeded = false;
