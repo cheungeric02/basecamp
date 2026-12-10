@@ -992,6 +992,43 @@
   const expandedMeals = {};
 
   function saveLocal() { try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { console.warn("save failed", e); } }
+  /* ---------- On-device store (IndexedDB) ----------
+     Small key-value helper for things too big for localStorage (backup snapshots, receipt photos).
+     DB "basecamp" v1, stores "snaps" and "receipts". Never throws: if IndexedDB is missing or fails,
+     reads resolve to undefined (keys to []) and writes simply resolve. */
+  const IDB_NAME = "basecamp", IDB_STORES = ["snaps", "receipts"];
+  let idbOpening = null;
+  function idbOpen() {
+    if (idbOpening) return idbOpening;
+    idbOpening = new Promise(resolve => {
+      try {
+        if (typeof indexedDB === "undefined" || !indexedDB) { resolve(null); return; }
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => { const db = req.result; IDB_STORES.forEach(n => { if (!db.objectStoreNames.contains(n)) db.createObjectStore(n); }); };
+        req.onsuccess = () => { const db = req.result; db.onversionchange = () => { try { db.close(); } catch (e) {} idbOpening = null; }; resolve(db); };
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch (e) { resolve(null); }
+    }).then(db => { if (!db) idbOpening = null; return db; });
+    return idbOpening;
+  }
+  function idbRun(store, mode, fn, fallback) {
+    return idbOpen().then(db => new Promise(resolve => {
+      if (!db) { resolve(fallback); return; }
+      try {
+        const tx = db.transaction(store, mode);
+        const req = fn(tx.objectStore(store));
+        let result = fallback;
+        req.onsuccess = () => { result = req.result; };
+        tx.oncomplete = () => resolve(result === undefined ? fallback : result);
+        tx.onerror = tx.onabort = () => resolve(fallback);
+      } catch (e) { resolve(fallback); }
+    })).catch(() => fallback);
+  }
+  function idbGet(store, key) { return idbRun(store, "readonly", os => os.get(key), undefined); }
+  function idbSet(store, key, val) { return idbRun(store, "readwrite", os => os.put(val, key), undefined).then(() => undefined); }
+  function idbDel(store, key) { return idbRun(store, "readwrite", os => os.delete(key), undefined).then(() => undefined); }
+  function idbKeys(store) { return idbRun(store, "readonly", os => os.getAllKeys(), []).then(k => Array.isArray(k) ? k : []); }
   function syncActive() { const t = activeTrip(); if (t) flushTrip(t.id); }
   function save() { saveLocal(); const t = activeTrip(); if (t) markPending(t.id); syncActive(); }
 
@@ -4093,6 +4130,7 @@
     refresh() { render(); },
     syncError() { toast("Sync issue — check the database rules in Firebase"); },
     flushPending,
+    idb: { get: idbGet, set: idbSet, del: idbDel, keys: idbKeys },
     applyRemote(remoteTrips) {
       if (!Array.isArray(remoteTrips) || !remoteTrips.length) return;
       const byId = {};
@@ -4152,7 +4190,7 @@
 ============================================================ -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
-  import { getDatabase, ref, onValue, set, remove, push, query, limitToLast, get, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js";
+  import { getDatabase, ref, onValue, set, remove, push, query, limitToLast, get, runTransaction, update } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js";
 
   /* ⬇⬇⬇  PASTE YOUR FIREBASE CONFIG BETWEEN THE BRACES  ⬇⬇⬇ */
   const firebaseConfig = {
@@ -4174,6 +4212,10 @@
       const app = initializeApp(firebaseConfig);
       const db = getDatabase(app);
       const tripsRef = ref(db, "trips");
+      const PATH_ROOTS = ["basecampBackups", "basecampTrash", "basecampReceipts"];
+      const pathOk = p => typeof p === "string" && PATH_ROOTS.indexOf(p.replace(/^\/+/, "").split("/")[0]) >= 0;
+      const notAllowed = () => Promise.reject(new Error("path not allowed"));
+      const onPath = (p, f) => { if (!pathOk(p)) return notAllowed(); try { return Promise.resolve(f()); } catch (e) { return Promise.reject(e); } };
       window.BCsync = {
         ready: true,
         writeTrip(id, trip) { set(ref(db, "trips/" + id), JSON.stringify(trip)).catch(e => console.warn("write failed", e)); },
@@ -4190,7 +4232,17 @@
         getAdminHash() { return get(ref(db, "admin/passHash")).then(s => s.exists() ? s.val() : null).catch(() => null); },
         setAdminHash(h) { return set(ref(db, "admin/passHash"), h); },
         clearActivity() { return remove(ref(db, "activity")); },
-        removeActivityKeys(keys) { try { return Promise.all((keys || []).map(k => remove(ref(db, "activity/" + k)))); } catch (e) { return Promise.reject(e); } }
+        removeActivityKeys(keys) { try { return Promise.all((keys || []).map(k => remove(ref(db, "activity/" + k)))); } catch (e) { return Promise.reject(e); } },
+        // Generic path access for the 3.5 roots only (backups, recently deleted, receipts).
+        getPath(path) { return onPath(path, () => get(ref(db, path)).then(s => s.exists() ? s.val() : null)); },
+        setPath(path, value) { return onPath(path, () => set(ref(db, path), value)); },
+        removePath(path) { return onPath(path, () => remove(ref(db, path))); },
+        updatePaths(obj) {
+          const keys = Object.keys(obj || {});
+          if (!keys.length) return Promise.resolve();
+          if (!keys.every(pathOk)) return notAllowed();
+          try { return Promise.resolve(update(ref(db), obj)); } catch (e) { return Promise.reject(e); }
+        }
       };
       if (window.__bcApp) window.__bcApp.refresh(); // reflect the live sync status
       // Whenever we (re)connect, upload any edits made while offline or before the app was closed.
