@@ -1466,6 +1466,17 @@
     document.getElementById("confirmYes").addEventListener("click", () => { closeModal(); onYes(); });
     if (alt) document.getElementById("confirmAlt").addEventListener("click", () => { closeModal(); alt.fn(); });
   }
+  // Same modal as confirmDialog, but just a message and one OK button.
+  function alertDialog(title, msg) {
+    const overlay = document.getElementById("overlay");
+    overlay.innerHTML =
+      '<div class="modal" role="dialog" aria-modal="true" style="max-width:400px">' +
+        '<div class="modal-head"><h3>'+esc(title)+'</h3><button class="icon-btn" data-close>'+I.x+'</button></div>' +
+        '<div class="modal-body"><p style="margin:0;color:var(--muted)">'+esc(msg)+'</p></div>' +
+        '<div class="modal-foot"><button class="btn primary" data-close>OK</button></div>' +
+      '</div>';
+    overlay.classList.add("open");
+  }
 
   /* ---------- Patch notes / What's New (UI + localStorage only) ---------- */
   // ONE shared renderer for both the Settings list and the popup entries.
@@ -2933,7 +2944,8 @@
     (trip.shopping||[]).forEach(s => { if (s.gotIt && Number(s.price) > 0 && s.paidBy) list.push({ amount: Number(s.price)||0, paidBy: s.paidBy, splitAmong: s.splitAmong }); });
     return list;
   }
-  function computeSettle(trip) {
+  // Everyone's running balance (+ = is owed money, - = owes money) after expenses, bought items and payments made.
+  function settleBalances(trip) {
     const bal = {}; trip.people.forEach(p => bal[p.id] = 0);
     gatherExpenses(trip).forEach(e => {
       const amt = Number(e.amount)||0; if (!amt) return;
@@ -2949,6 +2961,10 @@
       if (bal[s.fromId] != null) bal[s.fromId] += amt;
       if (bal[s.toId] != null) bal[s.toId] -= amt;
     });
+    return bal;
+  }
+  function computeSettle(trip) {
+    const bal = settleBalances(trip);
     const debtors = [], creditors = [];
     Object.keys(bal).forEach(id => { const v = Math.round(bal[id]*100)/100; if (v < -0.01) debtors.push({id, amt:-v}); else if (v > 0.01) creditors.push({id, amt:v}); });
     debtors.sort((a,b)=>b.amt-a.amt); creditors.sort((a,b)=>b.amt-a.amt);
@@ -2960,6 +2976,56 @@
       if (debtors[i].amt < 0.01) i++; if (creditors[j].amt < 0.01) j++;
     }
     return out;
+  }
+  // Is this person tied up in the trip's money? Removing them would change everyone else's shares,
+  // so removal is refused until it's all cleared. Counts expenses + priced/bought shopping items they
+  // paid for, ones whose cost they share (named in the split, or an "everyone" split), settled
+  // payments they're in, and any leftover balance.
+  function personMoney(trip, pid) {
+    const inList = a => Array.isArray(a) && a.indexOf(pid) >= 0;
+    let paid = 0, shares = 0, payments = 0;
+    const check = (payer, split, live) => {
+      if (payer === pid) { paid++; return; }
+      if (inList(split) || (live && !(Array.isArray(split) && split.length))) shares++;
+    };
+    (trip.budget||[]).forEach(e => check(e.paidBy, e.splitAmong, !!e.paidBy && !!Number(e.amount)));
+    (trip.shopping||[]).forEach(s => check(s.paidBy, s.splitAmong, !!(s.gotIt && Number(s.price) > 0 && s.paidBy)));
+    (trip.settlements||[]).forEach(x => { if (x.fromId === pid || x.toId === pid) payments++; });
+    const b = settleBalances(trip)[pid];
+    const owes = b != null && Math.abs(b) > 0.01;
+    return { paid, shares, payments, owes, any: !!(paid || shares || payments || owes) };
+  }
+  function personMoneyMsg(name, m) {
+    const n = (k, w) => k + " " + w + (k === 1 ? "" : "s");
+    const parts = [];
+    if (m.paid) parts.push("paid for " + n(m.paid, "thing"));
+    if (m.shares) parts.push("shares the cost of " + n(m.shares, m.paid ? "other thing" : "thing"));
+    if (m.payments) parts.push("is part of " + n(m.payments, "payment"));
+    if (!parts.length) parts.push("still owes or is owed money");
+    const said = parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0];
+    return name + " " + said + ". " + (m.shares ? "Change who paid, take them out of the split, or settle up first, then try again." : "Change who paid or settle up first, then try again.");
+  }
+  // Remove a person and every non-money reference to them. Money fields are never touched here —
+  // del-person only gets this far when personMoney() says they have none.
+  function scrubPerson(t, pid) {
+    // name-keyed (older) personal lists that belong to them — work these out before they leave t.people
+    const pp = isObj(t.personalPacking) ? t.personalPacking : null;
+    const oldKeys = pp ? Object.keys(pp).filter(k => { const p = personForName(t, k); return !!p && p.id === pid; }) : [];
+    t.people = (t.people||[]).filter(p => p.id !== pid);
+    t.guests = (t.guests||[]).filter(g => g.personId !== pid);
+    (t.roles||[]).forEach(r => { if (r.personId === pid) r.personId = ""; });
+    (t.meals||[]).forEach(m => { if (m.personId === pid) m.personId = ""; });
+    (t.packing||[]).forEach(p => {
+      if (p.personId === pid) p.personId = "";
+      if (Array.isArray(p.personIds)) p.personIds = p.personIds.filter(x => x !== pid);
+      if (isObj(p.qtys)) delete p.qtys[pid];
+      if (isObj(p.packedBy)) delete p.packedBy[pid];
+    });
+    (t.shopping||[]).forEach(s => { if (Array.isArray(s.assignedIds)) s.assignedIds = s.assignedIds.filter(x => x !== pid); });
+    if (isObj(t.personalLists)) delete t.personalLists[pid];
+    if (isObj(t.personalMerged)) delete t.personalMerged[pid];
+    oldKeys.forEach(k => { delete pp[k]; });
+    filterPacking.delete(pid); filterShopping.delete(pid);
   }
 
   /* ---------- Receipts ---------- */
@@ -3173,11 +3239,16 @@
     } }); },
     "edit-guest": (el) => { const t = activeTrip(); const pid = el.dataset.id; const person = findById(t.people, pid); let g = t.guests.find(x=>x.personId===pid); if(!g){ g = {id:uid(), personId:pid, rsvp:"", departure:"", carpool:"", driver:false, seats:"", meetPoint:""}; t.guests.push(g); }
       openForm({ title:"Edit "+person.name, fields:[{key:"name",label:"Name",type:"text",required:true},{key:"photo",label:"Photo",type:"photo",initials:initials(person.name),hint:"Auto-shrunk to a small avatar. Also updates their photo on your other trips."}].concat(guestFields()), values:Object.assign({name:person.name, photo:person.photo||""}, g), onSubmit: v => { const nm = cleanName(v.name) || person.name; const dup = t.people.find(p => p.id !== pid && normName(p.name) === normName(nm)); if (dup) toast(dup.name+" is already on this trip — name not changed"); else person.name = nm; const photoChanged = (person.photo||"") !== (v.photo||""); person.photo = v.photo||""; if (photoChanged) syncPhotoEverywhere(t, person); g.departure=v.departure; g.carpool=v.carpool; g.driver=v.driver; g.seats=v.seats; g.meetPoint=v.meetPoint; save(); logActivity("updated "+person.name+"’s details"); render(); toast("Saved"); }, onDelete: () => ACTIONS["del-person"]({dataset:{id:pid}}) }); },
-    "del-person": (el) => { const t = activeTrip(); const pid = el.dataset.id; const person = findById(t.people, pid); confirmDialog("Remove "+person.name+"?", "This removes them from the crew and unassigns them from meals and packing.", () => {
-        t.people = t.people.filter(p=>p.id!==pid); t.guests = t.guests.filter(g=>g.personId!==pid);
-        t.roles.forEach(r=>{ if(r.personId===pid) r.personId=""; }); t.meals.forEach(m=>{ if(m.personId===pid) m.personId=""; }); t.packing.forEach(p=>{ if(p.personId===pid) p.personId=""; });
-        t.budget.forEach(e=>{ if(e.paidBy===pid) e.paidBy=""; if(e.splitAmong) e.splitAmong=e.splitAmong.filter(x=>x!==pid); });
-        save(); logActivity("removed "+(person?person.name:"someone")+" from the crew"); render(); toast("Removed"); }, "Remove"); },
+    "del-person": (el) => { const t0 = activeTrip(); const tid = t0.id; const pid = el.dataset.id; const person = findById(t0.people, pid); if (!person) return;
+      const blocked = (t, p) => { const m = personMoney(t, p.id); if (!m.any) return false; alertDialog("Can't remove "+p.name+" yet", personMoneyMsg(p.name, m)); return true; };
+      if (blocked(t0, person)) return;
+      confirmDialog("Remove "+person.name+"?", "This removes them from the crew and unassigns them from meals and packing.", () => {
+        // re-resolve: a sync merge while the dialog was open may have replaced the trip/person objects
+        const t = state.trips.find(x => x.id === tid); const p = t && findById(t.people, pid);
+        if (!p) { render(); return; }
+        if (blocked(t, p)) return;
+        scrubPerson(t, pid);
+        save(); logActivity("removed "+p.name+" from the crew"); render(); toast("Removed"); }, "Remove"); },
 
     // budget
     "add-expense": () => { const t = activeTrip(); if(!t.people.length){toast("Add people first");return;} openForm({ title:"Add expense", fields: expenseFields(t), values:{ paidBy:(t.people[0]||{}).id, splitAmong:t.people.map(p=>p.id) }, onSubmit: v => { t.budget.push({id:uid(), description:v.description, amount:Number(v.amount)||0, paidBy:v.paidBy, date:v.date, splitAmong:v.splitAmong}); save(); logActivity("added expense “"+v.description+"” ("+money(Number(v.amount)||0)+")"); render(); toast("Expense added"); } }); },
