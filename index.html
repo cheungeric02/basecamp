@@ -1578,11 +1578,12 @@
         '<button class="btn" data-action="edit-trip">'+I.edit+' Edit trip</button>' +
       '</div></div>';
     html += '<div class="section-title" style="margin-top:18px"><h3>You</h3></div>';
-    html += '<div class="card card-pad" style="display:flex;align-items:center;gap:12px">' +
+    html += '<div class="card card-pad" style="display:flex;flex-direction:column;gap:10px">' +
+      '<div style="display:flex;align-items:center;gap:12px">' +
       avatarByName(trip, whoAmI()||"?") +
-      '<div style="flex:1;min-width:0"><div class="row-title">'+esc(myName(trip)||"Tap Change to set your name")+'</div>' +
-      '<div class="row-sub" style="display:flex;align-items:center;gap:6px">'+syncStatusHtml()+'</div></div>' +
-      '<button class="btn sm" data-action="change-who">Change</button></div>';
+      '<div style="flex:1;min-width:0"><div class="row-title">'+esc(myName(trip)||"Tap Change to set your name")+'</div></div>' +
+      '<button class="btn sm" data-action="change-who">Change</button></div>' +
+      '<div class="row-sub" style="display:flex;align-items:center;gap:6px">'+syncStatusHtml()+'</div></div>';
     html += '<div class="section-title" style="margin-top:18px"><h3>Appearance</h3></div>';
     html += '<div class="card card-pad" style="display:flex;align-items:center;justify-content:space-between;gap:12px"><span style="font-weight:600">Theme</span>'+themeSeg()+'</div>';
     html += '<div class="section-title" style="margin-top:18px"><h3>Data &amp; admin</h3></div>';
@@ -3873,7 +3874,7 @@
             if (state.theme !== "light" && state.theme !== "dark") state.theme = "light";
             if (!state.activeId || !state.trips.find(t=>t.id===state.activeId)) state.activeId = state.trips[0].id;
             state.trips.forEach(t => ensureShape(t));
-            ui.section = "overview"; applyTheme(); pending = {}; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.writeAll(state.trips); render();
+            ui.section = "overview"; applyTheme(); pending = {}; syncWasWaiting = false; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.writeAll(state.trips); render();
             toast("Backup restored (" + data.trips.length + " trip" + (data.trips.length===1?"":"s") + ")");
           } catch (e) { toast("Couldn't read that file — is it a Basecamp backup?"); }
         };
