@@ -1184,7 +1184,7 @@
   function blankTrip(name) {
     return { id: uid(), name: name || "New Trip", location: "", site: "", startDate: "", endDate: "",
       people: [], weather: [], meals: [], shopping: [], roles: [], schedule: [], packing: [],
-      guests: [], budget: [], settlements: [], notes: "", checklist: [], personalPacking: {} };
+      guests: [], budget: [], settlements: [], notes: "", checklist: [], todos: [], receipts: [], personalPacking: {} };
   }
 
   function init() {
@@ -3023,7 +3023,7 @@
     "pick-who-other": () => { const inp = document.getElementById("idOther"); applyIdentity(inp ? inp.value.trim() : ""); },
     "refresh-wx": () => loadLiveWeather(true),
     "lock-admin": () => { setAdmin(false); ui.section = "overview"; render(); toast("Admin locked on this device"); },
-    "clear-log": () => { const trip = activeTrip(); const keys = tripActivity(trip).map(a => a._key).filter(Boolean); if (!keys.length) { toast("Nothing to clear for this trip"); return; } confirmDialog("Clear this trip's log", "Delete the activity history for “"+trip.name+"”? This can't be undone.", () => { if (window.BCsync && window.BCsync.removeActivityKeys) window.BCsync.removeActivityKeys(keys); activityCache = activityCache.filter(a => keys.indexOf(a._key) < 0); render(); toast("Log cleared"); }, "Clear log"); },
+    "clear-log": () => { const trip = activeTrip(); const keys = tripActivity(trip).map(a => a._key).filter(Boolean); if (!keys.length) { toast("Nothing to clear for this trip"); return; } confirmDialog("Clear this trip's log", "Delete the activity history for “"+trip.name+"”? This can't be undone.", async () => { try { if (window.BCsync && window.BCsync.removeActivityKeys) await window.BCsync.removeActivityKeys(keys); } catch (e) { console.warn("clear log failed", e); toast("Couldn't clear the log — try again"); return; } activityCache = activityCache.filter(a => keys.indexOf(a._key) < 0); render(); toast("Log cleared"); }, "Clear log"); },
 
     // weather
     "edit-weather": (el) => editWeather(el.dataset.id),
@@ -3072,11 +3072,11 @@
     "sched-jump": (el) => { const target = document.getElementById("schedday_"+el.dataset.day); if (target) target.scrollIntoView({ behavior: "smooth", block: "start" }); },
 
     // things to do
-    "add-todo": () => { const t = activeTrip(); openForm({ title:"Add an idea", fields: todoFields(), values:{ category:"Sightseeing" }, onSubmit: v => { t.todos.push(Object.assign({id:uid()}, v)); save(); logActivity("added a thing to do: “"+v.title+"”"); render(); toast("Added to our list"); } }); },
+    "add-todo": () => { const t = activeTrip(); openForm({ title:"Add an idea", fields: todoFields(), values:{ category:"Sightseeing" }, onSubmit: v => { t.todos = t.todos || []; t.todos.push(Object.assign({id:uid()}, v)); save(); logActivity("added a thing to do: “"+v.title+"”"); render(); toast("Added to our list"); } }); },
     "edit-todo": (el) => { const t = activeTrip(); const td = findById(t.todos, el.dataset.id); openForm({ title:"Edit idea", fields: todoFields(), values:td, onSubmit: v => { Object.assign(td, v); save(); logActivity("edited “"+td.title+"”"); render(); }, onDelete: () => delItem("todos", td.id, "Remove this idea?") }); },
     "del-todo": (el) => delItem("todos", el.dataset.id, "Remove this idea?"),
     "refresh-todo": () => loadTodoDiscovery(true),
-    "save-todo": (el) => { const t = activeTrip(); const title = el.dataset.title; if (!title) return; if ((t.todos||[]).some(x => x.title === title)) { toast("Already on our list"); return; } t.todos.push({ id:uid(), title:title, category:"Sightseeing", notes:"", url:el.dataset.url||"" }); save(); logActivity("saved “"+title+"” to things to do"); render(); toast("Saved to our list"); },
+    "save-todo": (el) => { const t = activeTrip(); const title = el.dataset.title; if (!title) return; if ((t.todos||[]).some(x => x.title === title)) { toast("Already on our list"); return; } t.todos = t.todos || []; t.todos.push({ id:uid(), title:title, category:"Sightseeing", notes:"", url:el.dataset.url||"" }); save(); logActivity("saved “"+title+"” to things to do"); render(); toast("Saved to our list"); },
 
     // packing
     "add-pack": () => { const t = activeTrip(); openForm({ title:"Add packing item", fields: packFields(), values:{category:"Shelter & Sleep"}, onSubmit: v => { t.packing.push(Object.assign({id:uid(), packed:false}, v)); save(); logActivity("added packing item “"+v.item+"”"); render(); toast("Added"); } }); },
@@ -3661,12 +3661,12 @@
     if (!hash) {
       openForm({ title: "Set admin password", submitLabel: "Create",
         fields: [ { key:"pw", label:"Create an admin password", type:"password", required:true, hint:"You'll use this to unlock the private Tracker tab on any device. Set this now, before sharing the link widely." } ],
-        onSubmit: async v => { try { const h = await sha256hex(v.pw); await window.BCsync.setAdminHash(h); setAdmin(true); ui.section = "tracker"; render(); toast("Admin password set — Tracker unlocked"); } catch (e) { toast("Couldn't set password"); } }
+        onSubmit: async v => { try { const h = await sha256hex(v.pw); await window.BCsync.setAdminHash(h); setAdmin(true); ui.section = "tracker"; render(); toast("Admin password set — Tracker unlocked"); } catch (e) { console.warn("set admin password failed", e); toast("Something went wrong — please try again"); } }
       });
     } else {
       openForm({ title: "Admin login", submitLabel: "Unlock",
         fields: [ { key:"pw", label:"Enter admin password", type:"password", required:true } ],
-        onSubmit: async v => { try { const h = await sha256hex(v.pw); if (h === hash) { setAdmin(true); ui.section = "tracker"; render(); toast("Welcome back, admin"); } else { toast("Incorrect password"); } } catch (e) { toast("Login failed"); } }
+        onSubmit: async v => { try { const h = await sha256hex(v.pw); if (h === hash) { setAdmin(true); ui.section = "tracker"; render(); toast("Welcome back, admin"); } else { toast("Incorrect password"); } } catch (e) { console.warn("admin login failed", e); toast("Something went wrong — please try again"); } }
       });
     }
   }
@@ -3746,7 +3746,7 @@
   function promptTripPassword(t) {
     openForm({ title: "Enter trip password", submitLabel: "Unlock",
       fields: [{ key:"pw", label:"This trip is password-protected", type:"password", required:true }],
-      onSubmit: async v => { try { const h = await sha256hex(v.pw); if (h === t.lockHash) { unlockTrip(t.id); state.activeId = t.id; wxMem = {}; saveLocal(); ui.section = "overview"; render(); toast("Unlocked"); } else { toast("Incorrect password"); promptTripPassword(t); } } catch (e) { toast("Something went wrong"); } }
+      onSubmit: async v => { try { const h = await sha256hex(v.pw); if (h === t.lockHash) { unlockTrip(t.id); state.activeId = t.id; wxMem = {}; saveLocal(); ui.section = "overview"; render(); toast("Unlocked"); } else { toast("Incorrect password"); promptTripPassword(t); } } catch (e) { console.warn("trip unlock failed", e); toast("Something went wrong — please try again"); } }
     });
   }
   function openTripLockManager(t) {
@@ -3756,12 +3756,12 @@
           { key:"pw", label:"New password", type:"password", placeholder:"Leave blank to keep the current one" },
           { key:"remove", label:"Remove lock", type:"checkbox", checkLabel:"Remove the password (make this trip open to everyone)" }
         ],
-        onSubmit: async v => { if (v.remove) { delete t.lockHash; save(); render(); toast("Lock removed — trip is open"); return; } if (v.pw) { const h = await sha256hex(v.pw); t.lockHash = h; unlockTrip(t.id); save(); render(); toast("Password updated"); } else { toast("No changes made"); } }
+        onSubmit: async v => { try { if (v.remove) { delete t.lockHash; save(); render(); toast("Lock removed — trip is open"); return; } if (v.pw) { const h = await sha256hex(v.pw); t.lockHash = h; unlockTrip(t.id); save(); render(); toast("Password updated"); } else { toast("No changes made"); } } catch (e) { console.warn("trip password change failed", e); toast("Something went wrong — please try again"); } }
       });
     } else {
       openForm({ title: "Lock this trip", submitLabel: "Lock trip",
         fields: [{ key:"pw", label:"Set a password to view this trip", type:"password", required:true, hint:"People enter this once per device to see this trip — they won't be asked again on that device." }],
-        onSubmit: async v => { const h = await sha256hex(v.pw); t.lockHash = h; unlockTrip(t.id); save(); render(); toast("Trip locked"); }
+        onSubmit: async v => { try { const h = await sha256hex(v.pw); t.lockHash = h; unlockTrip(t.id); save(); render(); toast("Trip locked"); } catch (e) { console.warn("trip lock failed", e); toast("Something went wrong — please try again"); } }
       });
     }
   }
@@ -3883,7 +3883,7 @@
     return /(water|juice|soda|\bpop\b|cola|beer|wine|coffee|tea|lemonade|gatorade|cider|cocktail|vodka|whisk|\brum\b|seltzer|sparkling|\bmilk\b|drink|\bale\b|smoothie)/i.test(name || "") ? "Drinks" : "Food";
   }
   function ensureShape(t) {
-    ["weather","meals","shopping","roles","schedule","packing","guests","budget","settlements","checklist","people"].forEach(k => { if (!Array.isArray(t[k])) t[k] = []; });
+    ["weather","meals","shopping","roles","schedule","packing","guests","budget","settlements","checklist","people","todos","receipts"].forEach(k => { if (!Array.isArray(t[k])) t[k] = []; });
     if (typeof t.notes !== "string") t.notes = "";
     if (!t.personalPacking || typeof t.personalPacking !== "object" || Array.isArray(t.personalPacking)) t.personalPacking = {};
     (t.packing || []).forEach(p => { if (!Array.isArray(p.personIds)) p.personIds = p.personId ? [p.personId] : []; });
@@ -4028,12 +4028,12 @@
         },
         writeAll(trips) { const o = {}; trips.forEach(t => { o[t.id] = JSON.stringify(t); }); set(tripsRef, o).catch(e => console.warn("writeAll failed", e)); },
         removeTrip(id) { remove(ref(db, "trips/" + id)).catch(e => console.warn("remove failed", e)); },
-        logActivity(entry) { try { push(ref(db, "activity"), entry); } catch (e) { console.warn("log failed", e); } },
+        logActivity(entry) { try { return push(ref(db, "activity"), entry).catch(e => console.warn("log failed", e)); } catch (e) { console.warn("log failed", e); } },
         watchActivity(cb) { try { onValue(query(ref(db, "activity"), limitToLast(300)), s => cb(s.val())); } catch (e) { console.warn("watch failed", e); } },
         getAdminHash() { return get(ref(db, "admin/passHash")).then(s => s.exists() ? s.val() : null).catch(() => null); },
         setAdminHash(h) { return set(ref(db, "admin/passHash"), h); },
         clearActivity() { return remove(ref(db, "activity")); },
-        removeActivityKeys(keys) { try { (keys || []).forEach(k => remove(ref(db, "activity/" + k))); } catch (e) { console.warn("removeKeys failed", e); } }
+        removeActivityKeys(keys) { try { return Promise.all((keys || []).map(k => remove(ref(db, "activity/" + k)))); } catch (e) { return Promise.reject(e); } }
       };
       if (window.__bcApp) window.__bcApp.refresh(); // reflect "Live sync on"
       // Whenever we (re)connect, upload any edits made while offline or before the app was closed.

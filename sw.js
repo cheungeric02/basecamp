@@ -27,14 +27,22 @@ self.addEventListener("fetch", (e) => {
   const isHTML = req.mode === "navigate" || (req.headers.get("accept") || "").indexOf("text/html") >= 0;
   if (isHTML) {
     // Network-first so updates land when online; fall back to the cached shell offline.
+    // On a slow connection, give the network 3 seconds — then show the cached copy
+    // (if there is one) while the network keeps going and refreshes the cache for next time.
+    const cachedShell = () => caches.match("./index.html").then((r) => r || caches.match("./"));
+    const network = fetch(req);
+    // Refresh the cached shell only from a good answer (never cache an error page).
+    // Registered first and kept alive with waitUntil so it finishes even after a cached answer.
+    e.waitUntil(network.then((res) => {
+      if (!(res.ok && res.type === "basic")) return;
+      const copy = res.clone();
+      return caches.open(CACHE).then((c) => c.put("./index.html", copy));
+    }).catch(() => {}));
+    const timeout = new Promise((resolve) => {
+      setTimeout(() => cachedShell().then((r) => { if (r) resolve(r); }), 3000);
+    });
     e.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put("./index.html", copy));
-          return res;
-        })
-        .catch(() => caches.match("./index.html").then((r) => r || caches.match("./")))
+      Promise.race([network, timeout]).catch(() => cachedShell().then((r) => r || network))
     );
     return;
   }
@@ -44,8 +52,10 @@ self.addEventListener("fetch", (e) => {
     caches.match(req).then((cached) =>
       cached ||
       fetch(req).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy));
+        if (res.ok && res.type === "basic") {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(req, copy));
+        }
         return res;
       })
     )
