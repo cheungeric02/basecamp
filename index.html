@@ -214,7 +214,7 @@
   .store-emo { font-size: .95em; }
   .row-actions { display: flex; gap: 2px; opacity: .55; transition: opacity .12s; }
   .row-item:hover .row-actions { opacity: 1; }
-  .receipt-thumb { flex: none; width: 34px; height: 34px; border-radius: 9px; overflow: hidden; padding: 0; cursor: pointer;
+  .receipt-thumb { flex: none; width: 40px; height: 40px; border-radius: 9px; overflow: hidden; padding: 0; cursor: pointer;
     border: 1px solid var(--border); background: var(--surface-2); transition: transform .1s ease, box-shadow .15s ease; }
   .receipt-thumb:hover { box-shadow: var(--md-e1); }
   .receipt-thumb:active { transform: scale(.94); }
@@ -290,7 +290,7 @@
   .qty-bringer { padding: 3px 4px 3px 6px; gap: 3px; }
   .qty-bringer .qname { padding: 0 1px; }
   .qty-bringer .qmult { opacity: .72; font-weight: 700; }
-  .qty-bringer .qstep { border: none; background: rgba(0,0,0,.07); color: var(--accent-ink); width: 19px; height: 19px; border-radius: 50%; font-size: 1rem; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; flex: none; }
+  .qty-bringer .qstep { border: none; background: rgba(0,0,0,.07); color: var(--accent-ink); width: 24px; height: 24px; border-radius: 50%; font-size: 1rem; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; flex: none; }
   .qty-bringer .qstep:hover { background: rgba(0,0,0,.15); }
   .qsum { margin-top: 2px; font-weight: 600; }
   .qsum-ok { color: var(--accent); }
@@ -302,7 +302,7 @@
   @media (prefers-color-scheme: dark) { .check-auto.on::after { border-color: #10150F; } }
   :root[data-theme="dark"] .check-auto.on::after { border-color: #10150F; }
   :root[data-theme="light"] .check-auto.on::after { border-color: #fff; }
-  .chip-check { appearance: none; width: 15px; height: 15px; border: 2px solid var(--accent-ink); opacity: .5; border-radius: 5px; flex: none; display: grid; place-content: center; cursor: pointer; background: transparent; margin: 0 1px 0 1px; }
+  .chip-check { appearance: none; width: 18px; height: 18px; border: 2px solid var(--accent-ink); opacity: .5; border-radius: 5px; flex: none; display: grid; place-content: center; cursor: pointer; background: transparent; margin: 0 1px 0 1px; }
   .chip-check:checked { background: var(--accent); border-color: var(--accent); opacity: 1; }
   .chip-check:checked::after { content: ""; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg) translateY(-1px); }
   .qty-bringer.bringer-packed { opacity: .62; }
@@ -691,6 +691,29 @@
     .row-item .row-main { min-width: 200px; }
     .row-item .bringers, .row-item .assign-wrap { flex: 0 1 auto; min-width: 0; max-width: 58%; }
   }
+  /* 3.4 tap targets: every tappable control gets at least a 40x40px tap area.
+     An invisible ::before grows the hit box around the control without changing how it looks. */
+  .btn, .chip-toggle, .theme-seg .seg, .sun-pill, .icon-btn, .check, .cat-head, .who-link { position: relative; }
+  .btn::before, .chip-toggle::before, .theme-seg .seg::before, .sun-pill::before, .icon-btn::before,
+  .check::before, .cat-head::before, .who-link::before {
+    content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 40px); height: max(100%, 40px);
+    transform: translate(-50%, -50%); }
+  /* Controls packed side by side inside a person chip (tick, -, +, x): grow to 40px tall, but only 2px
+     sideways so each one keeps its own taps instead of stealing its neighbour's. */
+  .qty-bringer .qstep, .chip-check, .bringer .bx { position: relative; }
+  .qty-bringer .qstep::before, .chip-check::before, .bringer .bx::before {
+    content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: 40px; transform: translateY(-50%); }
+  /* ...and where the neighbour is just text (the chip's edge, the name, the "x2"), reach a little further into it. */
+  .chip-check::before { left: -10px; right: -4px; } /* measured from inside its 2px border */
+  .qty-bringer .qstep[data-action="bringer-dec-pack"]::before { right: -8px; }
+  .qty-bringer .qstep[data-action="bringer-inc-pack"]::before { left: -8px; }
+  .bringer .bx::before { right: -4px; }
+  .inline-select { min-height: 40px; }
+  /* Wrapped rows of chips: leave enough space between rows that one row's tap areas don't eat the next row's. */
+  .filterbar, .chips { row-gap: 11px; }
+  .bringers { row-gap: 10px; }
+  .sidebar-foot { row-gap: 8px; }
+  .nav-item { min-height: 40px; } /* side menu rows on wide screens were 36px */
 </style>
 </head>
 <body>
@@ -1561,7 +1584,7 @@
         '<button class="btn sm" data-action="admin" title="Admin / activity tracker">'+I.lock+' Admin'+(isAdmin()?" (on)":"")+'</button>' +
         '<div class="label" style="width:100%;margin-top:8px;display:flex;align-items:center;gap:7px;text-transform:none;letter-spacing:.02em">' +
           syncStatusHtml() + '</div>' +
-        '<div class="label" style="width:100%;margin-top:4px;text-transform:none;letter-spacing:.02em">You: <b style="color:var(--ink)">'+esc(myName(activeTrip())||"—")+'</b> · <button data-action="change-who" style="background:none;border:none;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-decoration:underline">change</button></div>' +
+        '<div class="label" style="width:100%;margin-top:4px;text-transform:none;letter-spacing:.02em">You: <b style="color:var(--ink)">'+esc(myName(activeTrip())||"—")+'</b> · <button class="who-link" data-action="change-who" style="background:none;border:none;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-decoration:underline">change</button></div>' +
       '</div>' +
     '</aside>';
   }
@@ -3716,7 +3739,7 @@
     return activityCache.filter(a => a.tripId ? (a.tripId === trip.id) : (a.trip === trip.name));
   }
   function secTracker(trip) {
-    let html = pageHead("Activity Tracker", "Who changed what on “"+esc(trip.name)+"” — visible only to you (admin), on this device.",
+    let html = pageHead("Activity Tracker", "Who changed what on “"+esc(trip.name)+"” — only shown in the app to admins.",
       '<button class="btn" data-action="lock-admin">Lock admin</button><button class="btn danger" data-action="clear-log">Clear log</button>');
     if (!(window.BCsync && window.BCsync.ready)) return html + emptyState(I.tracker, "Activity tracking needs live sync (the shared database).");
     startActivityWatch();
