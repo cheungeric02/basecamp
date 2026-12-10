@@ -2978,15 +2978,16 @@
     return out;
   }
   // Is this person tied up in the trip's money? Removing them would change everyone else's shares,
-  // so removal is refused until it's all cleared. Counts expenses + priced/bought shopping items they
-  // paid for, ones whose cost they share (named in the split, or an "everyone" split), settled
-  // payments they're in, and any leftover balance.
+  // so removal is refused until it's all cleared. Only "live" money counts — the same expenses and
+  // priced, bought shopping items settleBalances uses: ones they paid for, ones whose cost they share
+  // (named in the split, or an "everyone" split), plus settled payments they're in and any leftover balance.
   function personMoney(trip, pid) {
     const inList = a => Array.isArray(a) && a.indexOf(pid) >= 0;
     let paid = 0, shares = 0, payments = 0;
     const check = (payer, split, live) => {
+      if (!live) return;
       if (payer === pid) { paid++; return; }
-      if (inList(split) || (live && !(Array.isArray(split) && split.length))) shares++;
+      if (inList(split) || !(Array.isArray(split) && split.length)) shares++;
     };
     (trip.budget||[]).forEach(e => check(e.paidBy, e.splitAmong, !!e.paidBy && !!Number(e.amount)));
     (trip.shopping||[]).forEach(s => check(s.paidBy, s.splitAmong, !!(s.gotIt && Number(s.price) > 0 && s.paidBy)));
@@ -2997,6 +2998,8 @@
   }
   function personMoneyMsg(name, m) {
     const n = (k, w) => k + " " + w + (k === 1 ? "" : "s");
+    if (m.payments && !m.paid && !m.shares && !m.owes)
+      return name + " is part of " + n(m.payments, "payment") + " that " + (m.payments === 1 ? "is" : "are") + " kept on record, so they can't be removed.";
     const parts = [];
     if (m.paid) parts.push("paid for " + n(m.paid, "thing"));
     if (m.shares) parts.push("shares the cost of " + n(m.shares, m.paid ? "other thing" : "thing"));
@@ -3005,7 +3008,7 @@
     const said = parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0];
     return name + " " + said + ". " + (m.shares ? "Change who paid, take them out of the split, or settle up first, then try again." : "Change who paid or settle up first, then try again.");
   }
-  // Remove a person and every non-money reference to them. Money fields are never touched here —
+  // Remove a person and every reference to them. Live money is never touched here —
   // del-person only gets this far when personMoney() says they have none.
   function scrubPerson(t, pid) {
     // name-keyed (older) personal lists that belong to them — work these out before they leave t.people
@@ -3022,6 +3025,12 @@
       if (isObj(p.packedBy)) delete p.packedBy[pid];
     });
     (t.shopping||[]).forEach(s => { if (Array.isArray(s.assignedIds)) s.assignedIds = s.assignedIds.filter(x => x !== pid); });
+    // Not-yet-money items (unpriced / not bought / zero amount) can still name them as payer or in the split.
+    // personMoney() already refused if any of these were live, so this never changes anyone's balance.
+    (t.budget||[]).concat(t.shopping||[]).forEach(x => {
+      if (x.paidBy === pid) x.paidBy = "";
+      if (Array.isArray(x.splitAmong)) x.splitAmong = x.splitAmong.filter(y => y !== pid);
+    });
     if (isObj(t.personalLists)) delete t.personalLists[pid];
     if (isObj(t.personalMerged)) delete t.personalMerged[pid];
     oldKeys.forEach(k => { delete pp[k]; });
@@ -3242,7 +3251,7 @@
     "del-person": (el) => { const t0 = activeTrip(); const tid = t0.id; const pid = el.dataset.id; const person = findById(t0.people, pid); if (!person) return;
       const blocked = (t, p) => { const m = personMoney(t, p.id); if (!m.any) return false; alertDialog("Can't remove "+p.name+" yet", personMoneyMsg(p.name, m)); return true; };
       if (blocked(t0, person)) return;
-      confirmDialog("Remove "+person.name+"?", "This removes them from the crew and unassigns them from meals and packing.", () => {
+      confirmDialog("Remove "+person.name+"?", "Remove "+person.name+" from this trip? Their personal packing list, meal and packing assignments, roles and shopping assignments will be cleared.", () => {
         // re-resolve: a sync merge while the dialog was open may have replaced the trip/person objects
         const t = state.trips.find(x => x.id === tid); const p = t && findById(t.people, pid);
         if (!p) { render(); return; }
