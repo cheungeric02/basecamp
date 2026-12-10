@@ -714,13 +714,14 @@
   //    Small follow-ups & fixes DON'T get a new display version: add a bullet to the top entry and set its v to the new build.
   //  PATCH_NOTES: newest-first, ONE entry per display version: { v:<last build in that version>, ver:"3.2", date, title, notes:[] }.
   //  The top entry's v must always === APP_VERSION. What's New pops up only when the DISPLAY version changes.
-  const APP_VERSION = 25;
+  const APP_VERSION = 26;
   // Namespaced so it doesn't collide with other apps sharing this github.io origin's localStorage.
   const SEEN_VER_KEY = "basecamp_lastSeenVer";
   const PATCH_NOTES = [
-    { v: 25, ver: "3.3", date: "2026-12-08", title: "Your photo follows you", notes: [
+    { v: 26, ver: "3.3", date: "2026-12-10", title: "Your photo follows you", notes: [
       "Profile photos now belong to the person, not the trip — add or change yours once and it shows on every trip you're on.",
-      "Joining a new trip? Your photo is already there."
+      "Joining a new trip? Your photo is already there.",
+      "If a new name only shares a first name with someone on another trip, Basecamp asks whether it's the same person before sharing a photo."
     ] },
     { v: 24, ver: "3.2", date: "2026-12-08", title: "A simpler menu", notes: [
       "The Roles & Responsibilities tab is gone to keep the menu simpler. Any roles you'd added are still saved, just hidden.",
@@ -906,7 +907,7 @@
   function todayISO() { const n = new Date(); return n.getFullYear()+"-"+String(n.getMonth()+1).padStart(2,"0")+"-"+String(n.getDate()).padStart(2,"0"); }
   function initials(name) { return (name||"?").trim().split(/\s+/).map(w=>w[0]).slice(0,2).join("").toUpperCase(); }
   function avatarOf(person, cls) { cls = cls ? (" "+cls) : "";
-    if (person && !person.photo) { const ph = photoElsewhere(person.name); if (ph) person = { name: person.name, photo: ph }; }
+    if (person && !person.photo) { const ph = photoElsewhere(person); if (ph) person = { name: person.name, photo: ph }; }
     if (person && person.photo) return '<span class="avatar has-img'+cls+'" title="'+esc(person.name||"")+'"><img src="'+esc(person.photo)+'" alt=""></span>';
     return '<span class="avatar'+cls+'" title="'+esc(person?person.name:"")+'">'+initials(person?person.name:"?")+'</span>'; }
   function avatarById(trip, id, cls) { return avatarOf((trip.people||[]).find(p=>p.id===id), cls); }
@@ -3093,11 +3094,19 @@
 
     // guests / people
     "add-person": () => { openForm({ title:"Add person", fields:[{key:"name",label:"Name",type:"datalist",required:true,placeholder:"First and last name",options:knownNamesElsewhere,hint:"Use the same spelling as on your other trips so it's one profile."},{key:"photo",label:"Photo (optional)",type:"photo",initials:"?",hint:"Auto-shrunk to a small avatar and shown across the app."}], onSubmit: v => { const t = activeTrip(); const nm = cleanName(v.name); if (!nm) return;
-      const add = () => { const pid = uid(); const ph = v.photo || photoElsewhere(nm); t.people.push({id:pid, name:nm, photo:ph}); if (v.photo) syncPhotoEverywhere(t, {name:nm, photo:v.photo}); t.guests.push({id:uid(), personId:pid, rsvp:"Yes", departure:"", carpool:"", driver:false}); save(); logActivity("added "+nm+" to the crew"); render(); toast(nm+" added"); };
+      const add = (solo) => { const pid = uid(); const np = {id:pid, name:nm, photo: solo ? (v.photo||"") : (v.photo || photoElsewhere(nm))}; if (solo) np.soloPhoto = true; t.people.push(np); if (v.photo && !solo) syncPhotoEverywhere(t, np); t.guests.push({id:uid(), personId:pid, rsvp:"Yes", departure:"", carpool:"", driver:false}); save(); logActivity("added "+nm+" to the crew"); render(); toast(nm+" added"); };
       const same = (t.people||[]).find(p => normName(p.name) === normName(nm));
       if (same) { toast(same.name+" is already on this trip"); return; }
       const clash = sameFirstName(t, nm);
-      if (!clash) { add(); return; }
+      if (!clash) {
+        const other = firstNameOnlyElsewhere(t, nm);
+        if (other && (other.p.photo || v.photo)) {
+          confirmDialog("Is this "+other.p.name+"?", "There's a "+other.p.name+" on “"+other.t.name+"”. If it's the same person, they'll share one profile photo across trips. If not, "+nm+" keeps their own.",
+            () => add(false), "Same person", "primary", { label: "Different person", fn: () => add(true) });
+          return;
+        }
+        add(false); return;
+      }
       // "Eric" vs "Eric Cheung": most likely the same person — keep ONE profile (with the fuller name) so lists, jobs & activity stay together
       const fuller = longerName(clash.name, nm);
       confirmDialog("Is this "+clash.name+"?", clash.name+" is already on this trip. If it's the same person, we'll keep one profile"+(fuller !== clash.name ? " and call it “"+fuller+"”" : "")+" so their lists, jobs and activity stay together.",
@@ -3106,7 +3115,7 @@
           if (photo) syncPhotoEverywhere(t, clash);
           if (renamed || photo) { save(); if (renamed) logActivity("renamed "+old+" to "+fuller); render(); }
           toast("Kept one profile: "+fuller); },
-        "Same person", "primary", { label: "Different person", fn: add });
+        "Same person", "primary", { label: "Different person", fn: () => add(false) });
     } }); },
     "edit-guest": (el) => { const t = activeTrip(); const pid = el.dataset.id; const person = findById(t.people, pid); let g = t.guests.find(x=>x.personId===pid); if(!g){ g = {id:uid(), personId:pid, rsvp:"", departure:"", carpool:"", driver:false, seats:"", meetPoint:""}; t.guests.push(g); }
       openForm({ title:"Edit "+person.name, fields:[{key:"name",label:"Name",type:"text",required:true},{key:"photo",label:"Photo",type:"photo",initials:initials(person.name),hint:"Auto-shrunk to a small avatar. Also updates their photo on your other trips."}].concat(guestFields()), values:Object.assign({name:person.name, photo:person.photo||""}, g), onSubmit: v => { const nm = cleanName(v.name) || person.name; const dup = t.people.find(p => p.id !== pid && normName(p.name) === normName(nm)); if (dup) toast(dup.name+" is already on this trip — name not changed"); else person.name = nm; const photoChanged = (person.photo||"") !== (v.photo||""); person.photo = v.photo||""; if (photoChanged) syncPhotoEverywhere(t, person); g.departure=v.departure; g.carpool=v.carpool; g.driver=v.driver; g.seats=v.seats; g.meetPoint=v.meetPoint; save(); logActivity("updated "+person.name+"’s details"); render(); toast("Saved"); }, onDelete: () => ACTIONS["del-person"]({dataset:{id:pid}}) }); },
@@ -3540,15 +3549,29 @@
   }
   // One profile photo per person across ALL trips: the photo follows the person (matched by name,
   // "Eric" <-> "Eric Cheung") so it never has to be re-added on a new trip.
-  function photoElsewhere(name) {
-    if (!name || !state || !state.trips) return "";
-    for (const t of state.trips) { const p = personForName(t, name); if (p && p.photo) return p.photo; }
+  // A person marked "Different person" (soloPhoto) never shares a photo with anyone.
+  function linkedOn(t, person) {
+    if (!person || person.soloPhoto) return null;
+    const p = personForName(t, person.name);
+    return (p && p !== person && !p.soloPhoto) ? p : null;
+  }
+  function photoElsewhere(person) {
+    if (typeof person === "string") person = { name: person };
+    if (!person || !person.name || !state || !state.trips) return "";
+    for (const t of state.trips) { const p = linkedOn(t, person); if (p && p.photo) return p.photo; }
     return "";
   }
   function syncPhotoEverywhere(fromTrip, person) {
     (state.trips || []).forEach(t => { if (t === fromTrip) return;
-      const p = personForName(t, person.name); if (!p || (p.photo || "") === (person.photo || "")) return;
+      const p = linkedOn(t, person); if (!p || (p.photo || "") === (person.photo || "")) return;
       p.photo = person.photo || ""; markPending(t.id); flushTrip(t.id); });
+  }
+  // Someone on another trip who shares only the FIRST name (exact full-name matches don't count).
+  function firstNameOnlyElsewhere(fromTrip, name) {
+    for (const t of state.trips || []) { if (t === fromTrip) continue;
+      const p = personForName(t, name);
+      if (p && !p.soloPhoto && normName(p.name) !== normName(name)) return { t: t, p: p }; }
+    return null;
   }
   // Carpool groups are free text ("Joyce Rav4", "Eric's Van") — only a bare first name is treated as a person.
   function carpoolName(trip, g) { const v = String(g || "").trim(); return /\s/.test(v) ? v : canonName(trip, v); }
@@ -3575,7 +3598,7 @@
     const cur = whoAmI();
     const curP = personForName(activeTrip(), cur);
     const overlay = document.getElementById("overlay");
-    const circles = people.map(p => { const ph = p.photo || photoElsewhere(p.name); return '<button type="button" class="idpick" data-action="pick-who" data-name="'+esc(p.name)+'">' +
+    const circles = people.map(p => { const ph = p.photo || photoElsewhere(p); return '<button type="button" class="idpick" data-action="pick-who" data-name="'+esc(p.name)+'">' +
       (ph ? '<span class="avatar idpick-av has-img'+((curP ? curP.id === p.id : cur === p.name) ? " sel" : "")+'"><img src="'+esc(ph)+'" alt=""></span>' : '<span class="avatar idpick-av'+((curP ? curP.id === p.id : cur === p.name) ? " sel" : "")+'">'+initials(p.name)+'</span>') +
       '<span class="idpick-name">'+esc(p.name)+'</span></button>'; }).join("");
     overlay.innerHTML = '<div class="modal" role="dialog" aria-modal="true" style="max-width:440px">' +
@@ -3589,8 +3612,16 @@
     const inp = overlay.querySelector("#idOther");
     if (inp) inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); ACTIONS["pick-who-other"](); } });
   }
-  function applyIdentity(n) { if (!n) { toast("Type your name first"); return; }
-    const known = personForName(activeTrip(), n); if (known) n = known.name; // "eric" → "Eric Cheung": one profile, not a new spelling
+  function applyIdentity(n, sure) { if (!n) { toast("Type your name first"); return; }
+    const known = personForName(activeTrip(), n);
+    if (known && !sure && normName(known.name) !== normName(n)) {
+      const typed = cleanName(n);
+      confirmDialog("Are you "+known.name+"?", "“"+typed+"” matches "+known.name+" on this trip. If that's you, your edits, lists and photo stay under one profile.",
+        () => applyIdentity(known.name, true), "Yes, that's me", "primary",
+        { label: "Someone else", fn: () => { applyIdentity(typed, true); toast("Add yourself on the Guests tab with your full name to get your own profile"); } });
+      return;
+    }
+    if (known && !sure) n = known.name; // "eric" → "Eric Cheung": one profile, not a new spelling
     const first = !whoAmI(); setWho(n); closeModal(); render(); if (first) logActivity("joined the trip"); toast("Hi " + n + "!"); }
 
   /* ================= ACTIVITY LOG ================= */
