@@ -220,6 +220,7 @@
   .receipt-thumb:active { transform: scale(.94); }
   .receipt-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .receipt-thumb.lg { width: 64px; height: 64px; border-radius: 12px; }
+  .receipt-thumb.ricon { display: flex; align-items: center; justify-content: center; line-height: 1; }
   .receipt-thumb.lg.empty { display: flex; align-items: center; justify-content: center; text-align: center;
     color: var(--muted); font-size: .68rem; line-height: 1.1; cursor: default; }
   .receipt-items { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 5px; }
@@ -240,6 +241,7 @@
   .receipt-lightbox .rl-fig { margin: 0; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; }
   .receipt-lightbox img { max-width: 100%; max-height: 82vh; border-radius: 14px; box-shadow: 0 14px 50px rgba(0,0,0,.55); }
   .receipt-lightbox figcaption { color: rgba(255,255,255,.86); font-size: .9rem; text-align: center; }
+  .receipt-lightbox .rl-msg { margin: 0; max-width: 320px; color: #fff; font-size: 1rem; line-height: 1.45; text-align: center; }
   .receipt-lightbox .rl-close { position: absolute; top: 16px; right: 18px; width: 42px; height: 42px; border-radius: 999px;
     border: none; cursor: pointer; background: rgba(255,255,255,.15); color: #fff; display: grid; place-content: center; }
   .receipt-lightbox .rl-close:hover { background: rgba(255,255,255,.28); }
@@ -1005,7 +1007,7 @@
         if (typeof indexedDB === "undefined" || !indexedDB) { resolve(null); return; }
         const req = indexedDB.open(IDB_NAME, 1);
         req.onupgradeneeded = () => { const db = req.result; IDB_STORES.forEach(n => { if (!db.objectStoreNames.contains(n)) db.createObjectStore(n); }); };
-        req.onsuccess = () => { const db = req.result; db.onversionchange = () => { try { db.close(); } catch (e) {} idbOpening = null; }; resolve(db); };
+        req.onsuccess = () => { const db = req.result; db.onversionchange = () => { try { db.close(); } catch (e) {} idbOpening = null; }; db.onclose = () => { idbOpening = null; }; resolve(db); };
         req.onerror = () => resolve(null);
         req.onblocked = () => resolve(null);
       } catch (e) { resolve(null); }
@@ -1029,6 +1031,71 @@
   function idbSet(store, key, val) { return idbRun(store, "readwrite", os => os.put(val, key), undefined).then(() => undefined); }
   function idbDel(store, key) { return idbRun(store, "readwrite", os => os.delete(key), undefined).then(() => undefined); }
   function idbKeys(store) { return idbRun(store, "readonly", os => os.getAllKeys(), []).then(k => Array.isArray(k) ? k : []); }
+  /* ---------- Receipt photos: kept in their own place, loaded only when opened ----------
+     A receipt photo lives at basecampReceipts/<tripId>/<receiptId> (a data-URL) and the receipt carries
+     photoStored:true instead of an inline photo, so trips stay small. The inline copy is only removed
+     after the server copy has been read back and matches exactly. Photos made or changed on this device
+     that couldn't upload yet stay inline with localOnly:true and are moved later. Old inline photos
+     (no localOnly) are never touched here. Seen photos are kept on this device (IndexedDB "receipts"
+     plus an in-memory map, so re-renders don't flicker). Stored photos are never deleted (append-only). */
+  const RECEIPT_ROOT = "basecampReceipts", RECEIPT_STORED = "@stored";   // RECEIPT_STORED: edit-form marker for "stored photo, unchanged"
+  const receiptPhotoMem = new Map();   // cache key -> data-URL
+  const receiptMoving = new Set();     // "tripId/receiptId" uploads in flight (never upload twice at once)
+  const receiptLookups = new Set();    // cache keys already looked up on this device (found, pending, or not there)
+  // Cache key: tripId/receiptId, plus the photo version once a photo was replaced, so other devices don't keep showing an old copy.
+  function receiptKey(tripId, r) { return tripId + "/" + r.id + (r.photoV ? "~" + r.photoV : ""); }
+  function receiptPath(tripId, rid) { return RECEIPT_ROOT + "/" + tripId + "/" + rid; }
+  function receiptSyncReady() { const S = window.BCsync; return !!(S && S.ready && S.setPath && S.getPath); }
+  function withTimeout(p, ms) {
+    return new Promise((resolve, reject) => {
+      const tm = setTimeout(() => reject(new Error("timeout")), ms);
+      Promise.resolve(p).then(v => { clearTimeout(tm); resolve(v); }, e => { clearTimeout(tm); reject(e); });
+    });
+  }
+  function findReceipt(tripId, rid) { const t = state && state.trips.find(x => x.id === tripId); return t ? findById(t.receipts || [], rid) : null; }
+  // Upload, read back, compare. Resolves true only if the server copy is exactly what we wrote.
+  function uploadReceiptPhoto(tripId, rid, dataUrl) {
+    if (!receiptSyncReady() || !dataUrl || navigator.onLine === false) return Promise.resolve(false);
+    const S = window.BCsync, path = receiptPath(tripId, rid);
+    return withTimeout(Promise.resolve().then(() => S.setPath(path, dataUrl)).then(() => S.getPath(path)), 20000)
+      .then(back => back === dataUrl).catch(() => false);
+  }
+  // Move one localOnly receipt's inline photo to its own place. Resolves true (moved / uploaded),
+  // false (upload or check failed: stays inline) or null (nothing to do / already in flight).
+  function moveReceiptPhoto(tripId, rid) {
+    const r0 = findReceipt(tripId, rid), mk = tripId + "/" + rid;
+    if (!r0 || !r0.localOnly || !r0.photo || receiptMoving.has(mk)) return Promise.resolve(null);
+    const dataUrl = r0.photo, key = receiptKey(tripId, r0);
+    receiptMoving.add(mk);
+    return uploadReceiptPhoto(tripId, rid, dataUrl).then(ok => {
+      if (!ok) return false;
+      receiptPhotoMem.set(key, dataUrl);
+      return idbSet("receipts", key, dataUrl).then(() => {
+        const r = findReceipt(tripId, rid);   // re-resolve: a merge may have replaced the trip or receipt meanwhile
+        if (r && r.localOnly && r.photo === dataUrl) {
+          delete r.photo; r.photoStored = true; delete r.localOnly;
+          markPending(tripId); saveLocal(); flushTrip(tripId);
+        }
+        return true;
+      });
+    }).catch(() => false).then(res => { receiptMoving.delete(mk); return res; });
+  }
+  // Background step: move this device's not-yet-uploaded receipt photos (localOnly only).
+  function moveNewReceiptPhotos(trip) {
+    if (!trip || !receiptSyncReady() || isPlaceholder(trip.id)) return;
+    (trip.receipts || []).forEach(r => { if (r && r.localOnly && r.photo) moveReceiptPhoto(trip.id, r.id); });
+  }
+  function moveAllNewReceiptPhotos() { if (state && Array.isArray(state.trips)) state.trips.forEach(moveNewReceiptPhotos); }
+  // A new or replaced receipt photo (add / edit). Kept inline + localOnly until the upload is verified.
+  function storeNewReceiptPhoto(t, r) {
+    r.localOnly = true;
+    if (!receiptSyncReady() || isPlaceholder(t.id)) { save(); return; }   // no sync: inline as before, moved later
+    markPending(t.id); saveLocal();   // safe on this device now; the trip uploads once the photo has its own place
+    moveReceiptPhoto(t.id, r.id).then(res => {
+      if (res === false) toast("Receipt saved on this device — it'll upload later");
+      if (res !== true) flushTrip(t.id);   // (on success the move already sent the trip)
+    });
+  }
   function syncActive() { const t = activeTrip(); if (t) flushTrip(t.id); }
   function save() { saveLocal(); const t = activeTrip(); if (t) markPending(t.id); syncActive(); }
 
@@ -1085,6 +1152,7 @@
         applyServerTrip(res.value);   // pull in anyone else's changes the merge brought along
       }
       if (again) flushTrip(id);
+      if (res && res.committed) moveNewReceiptPhotos(state.trips.find(x => x.id === id));
     }).catch(e => { flushState[id] = null; console.warn("[Basecamp] sync write failed — will retry", e); });
   }
 
@@ -1440,10 +1508,10 @@
         (f.hint?'<span class="hint">'+esc(f.hint)+'</span>':"") + '</div>';
     }
     else if (f.type === "receipt") {
-      const ph = "No receipt yet";
+      const ph = "No receipt yet", stored = val === RECEIPT_STORED, showImg = !!val && !stored;
       return '<div class="field"><label>'+esc(f.label)+'</label>' +
         '<div class="photo-field" data-kind="receipt">' +
-          '<span class="photo-prev receipt-prev'+(val?' has-img':'')+'">'+(val?'<img src="'+esc(val)+'" alt="">':ph)+'</span>' +
+          '<span class="photo-prev receipt-prev'+(showImg?' has-img':'')+'">'+(showImg?'<img src="'+esc(val)+'" alt="">':(stored?'Loading receipt…':ph))+'</span>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
             '<button type="button" class="btn sm" data-photo-pick>'+I.upload+' Upload receipt</button>' +
             '<button type="button" class="btn sm" data-photo-clear'+(val?'':' style="display:none"')+'>Remove</button>' +
@@ -1484,17 +1552,24 @@
     setTimeout(() => { if (!overlay.classList.contains("open")) overlay.innerHTML = ""; }, 200);
     modalState = null;
   }
-  function openLightbox(src, caption) {
+  // With no src, shows msg (e.g. "Loading receipt…") instead; the returned handle swaps in the image or a new message
+  // (both do nothing once the lightbox has been closed).
+  function openLightbox(src, caption, msg) {
     const box = document.createElement("div");
     box.className = "receipt-lightbox";
     box.innerHTML = '<button class="rl-close" title="Close">'+I.x+'</button>' +
-      '<figure class="rl-fig"><img src="'+esc(src)+'" alt="'+esc(caption||"Receipt")+'">' +
+      '<figure class="rl-fig">'+(src ? '<img src="'+esc(src)+'" alt="'+esc(caption||"Receipt")+'">' : '<p class="rl-msg">'+esc(msg||"")+'</p>') +
       (caption?'<figcaption>'+esc(caption)+'</figcaption>':"") + '</figure>';
-    const close = () => { box.remove(); document.removeEventListener("keydown", onKey); };
+    let open = true;
+    const close = () => { open = false; box.remove(); document.removeEventListener("keydown", onKey); };
     const onKey = ev => { if (ev.key === "Escape") close(); };
     box.addEventListener("click", ev => { if (ev.target === box || ev.target.closest(".rl-close")) close(); });
     document.addEventListener("keydown", onKey);
     document.body.appendChild(box);
+    return {
+      show(url) { if (!open) return; const m = box.querySelector(".rl-msg"); if (!m) return; const img = document.createElement("img"); img.src = url; img.alt = caption || "Receipt"; m.replaceWith(img); },
+      message(text) { if (!open) return; const m = box.querySelector(".rl-msg"); if (m) m.textContent = text; }
+    };
   }
   function confirmDialog(title, msg, onYes, yesLabel, yesTone, alt) {
     const overlay = document.getElementById("overlay");
@@ -2947,7 +3022,7 @@
         const n = items.length;
         html += '<div class="card card-pad">' +
           '<div style="display:flex;gap:12px;align-items:flex-start">' +
-            (r.photo ? '<button class="receipt-thumb lg" data-action="view-receipt-id" data-id="'+r.id+'" title="View receipt"><img src="'+esc(r.photo)+'" alt="Receipt"></button>'
+            ((r.photo || r.photoStored) ? receiptThumbBtn(trip, r, true)
                      : '<span class="receipt-thumb lg empty">No<br>photo</span>') +
             '<div style="flex:1;min-width:0"><div class="row-title">'+esc(r.store||"Receipt")+'</div>' +
               '<div class="row-sub">covers '+n+' item'+(n===1?"":"s")+'</div></div>' +
@@ -2966,8 +3041,74 @@
   function receiptThumb(trip, rid) {
     if (!rid) return "";
     const r = findById(trip.receipts||[], rid);
-    if (!r || !r.photo) return "";
-    return '<button class="receipt-thumb" data-action="view-receipt-id" data-id="'+r.id+'" title="View receipt"><img src="'+esc(r.photo)+'" alt="Receipt"></button>';
+    if (!r || !(r.photo || r.photoStored)) return "";
+    return receiptThumbBtn(trip, r, false);
+  }
+  // Thumb for a receipt photo: the image if it's inline or already on this device, otherwise a receipt
+  // icon of the same size (tap loads it). Photos found on this device fill in after render, in place.
+  function receiptThumbBtn(trip, r, lg) {
+    const key = receiptKey(trip.id, r);
+    const src = r.photo || receiptPhotoMem.get(key) || "";
+    if (!src) lookupReceiptThumb(key);
+    return '<button class="receipt-thumb'+(lg?' lg':'')+(src?'':' ricon')+'" data-action="view-receipt-id" data-id="'+esc(r.id)+'" data-rkey="'+esc(key)+'" title="View receipt">' +
+      (src ? '<img src="'+esc(src)+'" alt="Receipt">' : '<span aria-hidden="true">🧾</span>') + '</button>';
+  }
+  // On-device lookup only — thumbnails never fetch from the network (that happens on tap or edit).
+  function lookupReceiptThumb(key) {
+    if (receiptLookups.has(key)) return;
+    receiptLookups.add(key);
+    idbGet("receipts", key).then(url => {
+      if (typeof url !== "string" || !url || receiptPhotoMem.has(key)) return;
+      receiptPhotoMem.set(key, url);
+      patchReceiptThumbs(key, url);
+    });
+  }
+  // Swap the icon for the photo in every thumb of this receipt, without a re-render.
+  function patchReceiptThumbs(key, url) {
+    document.querySelectorAll(".receipt-thumb[data-rkey]").forEach(b => {
+      if (b.dataset.rkey !== key || b.querySelector("img")) return;
+      b.classList.remove("ricon"); b.innerHTML = '<img src="'+esc(url)+'" alt="Receipt">';
+    });
+  }
+  // A stored receipt photo: this session → this device → the server (then kept on this device). Null if unavailable.
+  function getReceiptPhoto(tripId, r) {
+    const key = receiptKey(tripId, r), mem = receiptPhotoMem.get(key);
+    if (mem) return Promise.resolve(mem);
+    return idbGet("receipts", key).then(url => {
+      if (typeof url === "string" && url) { receiptPhotoMem.set(key, url); return url; }
+      if (!receiptSyncReady() || navigator.onLine === false) return null;
+      return withTimeout(Promise.resolve().then(() => window.BCsync.getPath(receiptPath(tripId, r.id))), 20000).then(v => {
+        if (typeof v !== "string" || !v) return null;
+        receiptPhotoMem.set(key, v);
+        return idbSet("receipts", key, v).then(() => v);
+      }).catch(() => null);
+    });
+  }
+  function viewReceipt(t, r) {
+    const cap = r.store || "Receipt";
+    if (r.photo) { openLightbox(r.photo, cap); return; }
+    if (!r.photoStored) return;
+    const key = receiptKey(t.id, r), mem = receiptPhotoMem.get(key);
+    if (mem) { openLightbox(mem, cap); return; }
+    const lb = openLightbox("", cap, "Loading receipt…");
+    getReceiptPhoto(t.id, r).then(url => {
+      if (url) { lb.show(url); patchReceiptThumbs(key, url); }
+      else lb.message("This receipt hasn't been opened on this device yet — it'll show when you're back online.");
+    });
+  }
+  // Edit form for a stored photo: fill the preview from this device or the server. The hidden value keeps
+  // the RECEIPT_STORED marker unless the user picks a new photo or removes it, so an unchanged photo isn't re-uploaded.
+  function fillStoredReceiptPreview(t, r) {
+    const ov = document.getElementById("overlay");
+    const form = ov && ov.querySelector("#modalForm");
+    const hidden = form && form.querySelector('input[type="hidden"][name="photo"]');
+    const prev = hidden && hidden.closest(".field").querySelector(".receipt-prev");
+    if (!prev) return;
+    getReceiptPhoto(t.id, r).then(url => {
+      if (!form.isConnected || hidden.value !== RECEIPT_STORED) return;   // form closed, or photo changed/removed meanwhile
+      if (url) { prev.innerHTML = '<img src="'+esc(url)+'" alt="">'; prev.classList.add("has-img"); }
+      else prev.textContent = "Photo saved — it'll show when you're back online";
+    });
   }
   function expenseFields(trip) {
     return [
@@ -3313,9 +3454,15 @@
         save(); logActivity(fromN+" settled up "+money(amt)+" with "+toN); render(); toast("Marked settled"); }, "Mark settled", "primary"); },
     "unsettle-pay": (el) => { const t = activeTrip(); if (!Array.isArray(t.settlements)) return; const s = findById(t.settlements, el.dataset.id); const label = s ? ((personName(t,s.fromId)||"?")+" → "+(personName(t,s.toId)||"?")+" "+money(s.amount)) : "this payment";
       confirmDialog("Undo payment?", "Remove the settled payment ("+label+")? It'll go back into who-owes-whom.", () => { t.settlements = t.settlements.filter(x=>x.id!==el.dataset.id); save(); render(); toast("Payment removed"); }, "Undo it", "primary"); },
-    "view-receipt-id": (el) => { const t = activeTrip(); const r = findById(t.receipts||[], el.dataset.id); if (r && r.photo) openLightbox(r.photo, r.store||"Receipt"); },
-    "add-receipt": () => { const t = activeTrip(); openForm({ title:"Add receipt", submitLabel:"Add", fields: receiptFields(), values:{}, onSubmit: v => { const r = { id:uid(), photo:v.photo||"", store:v.store||"", ts:Date.now() }; t.receipts = t.receipts || []; t.receipts.push(r); save(); logActivity("added a receipt"+(v.store?" ("+v.store+")":"")); render(); openReceiptLinker(r); } }); },
-    "edit-receipt": (el) => { const t = activeTrip(); const r = findById(t.receipts||[], el.dataset.id); if(!r) return; openForm({ title:"Edit receipt", fields: receiptFields(), values:{photo:r.photo, store:r.store}, onSubmit: v => { r.photo=v.photo||""; r.store=v.store||""; save(); render(); }, onDelete: () => { confirmDialog("Delete receipt?", "The photo is removed and its items are unlinked. The items themselves stay.", () => { (t.budget||[]).forEach(e=>{ if(e.receiptId===r.id) e.receiptId=""; }); (t.shopping||[]).forEach(s=>{ if(s.receiptId===r.id) s.receiptId=""; }); t.receipts = t.receipts.filter(x=>x.id!==r.id); save(); render(); toast("Receipt deleted"); }); } }); },
+    "view-receipt-id": (el) => { const t = activeTrip(); const r = findById(t.receipts||[], el.dataset.id); if (r) viewReceipt(t, r); },
+    "add-receipt": () => { const t = activeTrip(); openForm({ title:"Add receipt", submitLabel:"Add", fields: receiptFields(), values:{}, onSubmit: v => { const r = { id:uid(), photo:v.photo||"", store:v.store||"", ts:Date.now() }; t.receipts = t.receipts || []; t.receipts.push(r); if (r.photo) storeNewReceiptPhoto(t, r); else save(); logActivity("added a receipt"+(v.store?" ("+v.store+")":"")); render(); openReceiptLinker(r); } }); },
+    "edit-receipt": (el) => { const t = activeTrip(); const r = findById(t.receipts||[], el.dataset.id); if(!r) return; const stored = !r.photo && !!r.photoStored;
+      openForm({ title:"Edit receipt", fields: receiptFields(), values:{photo: stored ? RECEIPT_STORED : r.photo, store:r.store}, onSubmit: v => { r.store=v.store||""; const np = v.photo||"";
+        if (np === RECEIPT_STORED || (!stored && np === (r.photo||""))) { save(); render(); return; }   // photo unchanged: keep it as is, no re-upload
+        delete r.photoStored; delete r.localOnly;
+        if (!np) { r.photo = ""; delete r.photoV; save(); render(); return; }   // photo removed (a stored copy stays on the server)
+        r.photo = np; r.photoV = Date.now(); storeNewReceiptPhoto(t, r); render(); }, onDelete: () => { confirmDialog("Delete receipt?", "Its items are unlinked. The items themselves stay.", () => { (t.budget||[]).forEach(e=>{ if(e.receiptId===r.id) e.receiptId=""; }); (t.shopping||[]).forEach(s=>{ if(s.receiptId===r.id) s.receiptId=""; }); t.receipts = t.receipts.filter(x=>x.id!==r.id); save(); render(); toast("Receipt deleted"); }); } });
+      if (stored) fillStoredReceiptPreview(t, r); },
     "link-receipt": (el) => { const r = findById(activeTrip().receipts||[], el.dataset.id); if (r) openReceiptLinker(r); },
 
     // checklist
@@ -4127,9 +4274,9 @@
   }
   window.__bcApp = {
     getLocalTrips() { return state.trips; },
-    refresh() { render(); },
+    refresh() { render(); moveAllNewReceiptPhotos(); },   // called when sync becomes ready
     syncError() { toast("Sync issue — check the database rules in Firebase"); },
-    flushPending,
+    flushPending: () => { flushPending(); moveAllNewReceiptPhotos(); },   // called on every (re)connect
     idb: { get: idbGet, set: idbSet, del: idbDel, keys: idbKeys },
     applyRemote(remoteTrips) {
       if (!Array.isArray(remoteTrips) || !remoteTrips.length) return;
