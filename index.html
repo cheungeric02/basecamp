@@ -505,6 +505,7 @@
   .backup-note { margin: 10px 0 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
   button.backup-row { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--border); font: inherit; color: inherit; text-align: left; cursor: pointer; }
   button.backup-row:last-child { border-bottom: 0; }
+  .backup-line { display: block; }
   .backup-chev { flex: none; display: flex; color: var(--muted); }
   .backup-chev svg { width: 18px; height: 18px; transform: rotate(-90deg); }
   .day-summary { display: flex; flex-direction: column; gap: 2px; }
@@ -4238,7 +4239,7 @@
      Every device also keeps its own copy of the last 7 days (IndexedDB "snaps"), sync or not.
      Before an admin replaces trips, a fresh copy is forced under <date>T<HHMM> (index entry forced:true). */
   const BACKUP_ROOT = "basecampBackups", BACKUP_KEEP = 30, DEVICE_SNAP_KEEP = 7;
-  let backupFirstRemote = false, dailyBackupStarted = false, deviceBackupDone = false, deviceBackupRun = null;
+  let backupFirstRemote = false, dailyBackupDate = "", deviceBackupDate = "", deviceBackupRun = null;   // date of the last run this session
   let backupBusy = false, backupView = null;
   // Every real trip as { id: JSON } — the placeholder/seed trip is left out.
   function backupTripsNow() {
@@ -4258,10 +4259,10 @@
     await withTimeout(window.BCsync.updatePaths(upd), 15000);
   }
   async function dailyBackup() {
-    if (dailyBackupStarted || !backupFirstRemote || !cloudReady() || !window.BCsync.updatePaths) return;
-    dailyBackupStarted = true;
+    const today = todayISO();
+    if (dailyBackupDate === today || !backupFirstRemote || !cloudReady() || !window.BCsync.updatePaths) return;
+    dailyBackupDate = today;   // once per date per session
     try {
-      const today = todayISO();
       const have = await withTimeout(window.BCsync.getPath(BACKUP_ROOT + "/index/" + today), 15000);
       if (have) return;   // someone already saved today's copy
       const trips = backupTripsNow(), names = backupNames(trips);
@@ -4275,16 +4276,16 @@
   }
   // This device's own copy for today (newest 7 kept). Tried at start and again when the shared trips arrive.
   function deviceBackup() {
-    if (deviceBackupDone) return Promise.resolve();
+    const today = todayISO();
+    if (deviceBackupDate === today) return Promise.resolve();
     if (deviceBackupRun) return deviceBackupRun;
     deviceBackupRun = (async () => {
       try {
-        const today = todayISO();
-        if (await idbGet("snaps", today)) { deviceBackupDone = true; return; }
+        if (await idbGet("snaps", today)) { deviceBackupDate = today; return; }
         const trips = backupTripsNow();
         if (!Object.keys(trips).length) return;   // seed-only: try again once the shared trips arrive
         await idbSet("snaps", today, { ts: Date.now(), trips: trips });
-        deviceBackupDone = true;
+        deviceBackupDate = today;
         const keys = (await idbKeys("snaps")).map(String).sort();
         const old = keys.slice(0, Math.max(0, keys.length - DEVICE_SNAP_KEEP));
         for (const k of old) await idbDel("snaps", k);
@@ -4350,7 +4351,7 @@
     if (!onlineOk) html += '<p class="backup-note" style="margin:0 0 6px">Online backups need a connection.</p>';
     if (!list.length) html += '<p class="trash-msg">No backups yet.</p>';
     else html += '<div class="trash-list">' + list.map(r => {
-      const inner = '<div class="trash-main"><div class="row-title"><b>'+esc(backupDayLabel(r.key))+'</b></div><div class="row-sub">'+esc(sub(r))+'</div></div>';
+      const inner = '<span class="trash-main backup-line"><span class="row-title backup-line"><b>'+esc(backupDayLabel(r.key))+'</b></span><span class="row-sub backup-line">'+esc(sub(r))+'</span></span>';
       return admin
         ? '<button class="trash-row backup-row" data-action="backup-open" data-key="'+esc(r.key)+'" data-src="'+r.src+'">'+inner+'<span class="backup-chev">'+I.chevron+'</span></button>'
         : '<div class="trash-row">'+inner+'</div>';
@@ -4403,8 +4404,15 @@
     backupBusy = true;
     try {
       if (!(await forcedBackup())) { toast("Couldn't make a fresh backup — nothing was changed"); return; }
+      // Unsent edits are already in the fresh backup. Drop them before the write, or its echo could merge them back over the restore.
+      const hadPending = id in pending, stash = pending[id];
+      if (hadPending) { delete pending[id]; syncWasWaiting = false; savePending(); }   // (no "All changes uploaded" — they weren't)
       try { await withTimeout(Promise.resolve().then(() => window.BCsync.writeTrip(id, JSON.parse(data))), 15000); }
-      catch (e) { console.warn("[Basecamp] backup restore write failed", e); toast("Couldn't restore — please try again"); return; }
+      catch (e) {
+        console.warn("[Basecamp] backup restore write failed", e);
+        if (hadPending && !(id in pending)) { pending[id] = stash; savePending(); }   // nothing was restored: keep the unsent edits
+        toast("Couldn't restore — please try again"); return;
+      }
       if (id in pending) { delete pending[id]; savePending(); }   // a stale unsent copy must not merge over the restore
       const local = JSON.parse(data); ensureShape(local);
       const i = state.trips.findIndex(x => x.id === id);   // re-resolved: things may have changed while we waited
@@ -4510,7 +4518,7 @@
           try {
             const data = JSON.parse(reader.result);
             if (!data || !Array.isArray(data.trips)) throw new Error("bad");
-            if (!(await forcedBackup())) { toast("Couldn't make a fresh backup — nothing was changed"); return; }
+            if (window.BCsync && !(await forcedBackup())) { toast("Couldn't make a fresh backup — nothing was changed"); return; }   // local-only: nothing online to protect
             state = data;
             if (state.theme !== "light" && state.theme !== "dark") state.theme = "light";
             if (!state.activeId || !state.trips.find(t=>t.id===state.activeId)) state.activeId = state.trips[0].id;
