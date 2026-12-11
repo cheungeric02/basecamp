@@ -757,10 +757,17 @@
   //    Small follow-ups & fixes DON'T get a new display version: add a bullet to the top entry and set its v to the new build.
   //  PATCH_NOTES: newest-first, ONE entry per display version: { v:<last build in that version>, ver:"3.2", date, title, notes:[] }.
   //  The top entry's v must always === APP_VERSION. What's New pops up only when the DISPLAY version changes.
-  const APP_VERSION = 27;
+  const APP_VERSION = 28;
   // Namespaced so it doesn't collide with other apps sharing this github.io origin's localStorage.
   const SEEN_VER_KEY = "basecamp_lastSeenVer";
   const PATCH_NOTES = [
+    { v: 28, ver: "3.5", date: "2026-12-10", title: "Nothing gets lost", notes: [
+      "Basecamp now saves a copy of every trip each day. An admin can bring back any one trip from the last 30 days.",
+      "Deleted a trip by mistake? It waits in Settings → Recently deleted for 30 days, and anyone can bring it back.",
+      "Receipt photos are stored separately, so trips open faster. A receipt loads when you tap it, and stays on your phone after that.",
+      "Restoring from a backup file now saves a fresh copy first.",
+      "Fixed a rare case where a removed person could leave an expense pointing at nobody."
+    ] },
     { v: 27, ver: "3.4", date: "2026-12-10", title: "Safer & smoother", notes: [
       "Shows when your changes are still waiting to upload, and tells you once they're saved.",
       "Locked trips stay locked: changing or removing a password, or deleting a locked trip, now needs the password.",
