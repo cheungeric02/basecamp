@@ -4237,7 +4237,8 @@
      Once per app start, after the first full trips list arrives, the first device to open the app that day
      saves a copy of every trip (key = local date YYYY-MM-DD). The newest 30 are kept online.
      Every device also keeps its own copy of the last 7 days (IndexedDB "snaps"), sync or not.
-     Before an admin replaces trips, a fresh copy is forced under <date>T<HHMM> (index entry forced:true). */
+     Before an admin replaces trips, a fresh copy is forced under <date>T<HHMMSS> (index entry forced:true).
+     Older forced copies used <date>T<HHMM>; both forms are read. Keys sort as: day, then its forced copies. */
   const BACKUP_ROOT = "basecampBackups", BACKUP_KEEP = 30, DEVICE_SNAP_KEEP = 7;
   let backupFirstRemote = false, dailyBackupDate = "", deviceBackupDate = "", deviceBackupRun = null;   // date of the last run this session
   let backupBusy = false, backupView = null;
@@ -4299,9 +4300,9 @@
     try {
       if (!cloudReady() || !window.BCsync.updatePaths) return false;
       const n = new Date();
-      const key = todayISO() + "T" + String(n.getHours()).padStart(2, "0") + String(n.getMinutes()).padStart(2, "0");
+      const key = todayISO() + "T" + String(n.getHours()).padStart(2, "0") + String(n.getMinutes()).padStart(2, "0") + String(n.getSeconds()).padStart(2, "0");
       let trips = backupTripsNow();
-      // a second restore in the same minute adds to that copy — it never overwrites what the first one saved
+      // a second restore in the same second adds to that copy — it never overwrites what the first one saved
       const prev = await withTimeout(window.BCsync.getPath(BACKUP_ROOT + "/snaps/" + key), 15000);
       if (isObj(prev) && isObj(prev.trips)) trips = Object.assign(trips, prev.trips);
       const names = backupNames(trips);
@@ -4317,7 +4318,8 @@
   function backupDate(key) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(key || ""); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; }
   function backupDayLabel(key) { const d = backupDate(key); return d ? DAYS[d.getDay()] + ", " + MONTHS[d.getMonth()] + " " + d.getDate() : String(key || ""); }
   function backupShortLabel(key) { const d = backupDate(key); return d ? MONTHS[d.getMonth()] + " " + d.getDate() : String(key || ""); }
-  function backupTimeLabel(key) { const m = /T(\d{2})(\d{2})/.exec(key || ""); if (!m) return ""; const h = +m[1]; return ((h % 12) || 12) + ":" + m[2] + " " + (h < 12 ? "am" : "pm"); }
+  // forced keys end in THHMM (older) or THHMMSS; the label shows h:mm only
+  function backupTimeLabel(key) { const m = /T(\d{2})(\d{2})(\d{2})?$/.exec(key || ""); if (!m) return ""; const h = +m[1]; return ((h % 12) || 12) + ":" + m[2] + " " + (h < 12 ? "am" : "pm"); }
   function backupTripCount(n) { return n + " trip" + (n === 1 ? "" : "s"); }
   async function openBackups() {
     const overlay = document.getElementById("overlay");
