@@ -4108,12 +4108,11 @@
   const TRASH_ROOT = "basecampTrash", TRASH_DAYS = 30, DAY_MS = 86400000;
   let trashBusy = false, trashPurgedThisStart = false;
   function cloudReady() { const S = window.BCsync; return !!(S && S.ready && S.getPath && S.setPath && S.removePath) && navigator.onLine !== false; }
-  function withTimeout(p, ms) { return Promise.race([Promise.resolve(p), new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), ms || 15000))]); }
   function trashExpired(e) { return typeof e.deletedAt === "number" && Date.now() - e.deletedAt > TRASH_DAYS * DAY_MS; }
   function trashDaysLeft(e) { return Math.max(0, TRASH_DAYS - Math.floor((Date.now() - (Number(e.deletedAt) || 0)) / DAY_MS)); }
   // The whole list, newest first. Firebase drops empty objects, so a missing root just means "nothing here".
   async function loadTrash() {
-    const raw = await withTimeout(window.BCsync.getPath(TRASH_ROOT));
+    const raw = await withTimeout(window.BCsync.getPath(TRASH_ROOT), 15000);
     const all = (raw && typeof raw === "object") ? raw : {};
     const keep = [];
     Object.keys(all).forEach(id => {
@@ -4129,7 +4128,7 @@
     trashPurgedThisStart = true;
     loadTrash().catch(e => console.warn("[Basecamp] trash purge skipped", e));
   }
-  function dropTrash(id) { return withTimeout(window.BCsync.removePath(TRASH_ROOT + "/" + id)).catch(err => console.warn("[Basecamp] couldn't clear the Recently deleted entry", err)); }
+  function dropTrash(id) { return withTimeout(window.BCsync.removePath(TRASH_ROOT + "/" + id), 15000).catch(err => console.warn("[Basecamp] couldn't clear the Recently deleted entry", err)); }
   // Delete = move to Recently deleted. Nothing changes unless the copy is confirmed saved.
   async function trashTrip(tripId) {
     if (trashBusy) return;
@@ -4142,11 +4141,13 @@
     const path = TRASH_ROOT + "/" + tripId;
     trashBusy = true;
     try {
-      await withTimeout(window.BCsync.setPath(path, entry));
-      const back = await withTimeout(window.BCsync.getPath(path));
+      await withTimeout(window.BCsync.setPath(path, entry), 15000);
+      const back = await withTimeout(window.BCsync.getPath(path), 15000);
       if (!back || back.json !== entry.json) throw new Error("Recently deleted copy not found after saving");
     } catch (e) { console.warn("[Basecamp] move to Recently deleted failed", e); toast("Couldn't delete — please try again"); return; }
     finally { trashBusy = false; }
+    // things may have changed while we waited: never leave the app with no trip (a leftover Recently deleted copy just restores as "already back")
+    if (!state.trips.some(x => x.id !== tripId)) return;
     // safely in Recently deleted — now remove the trip exactly as before
     const delId = tripId;
     logActivity("deleted trip “"+name+"”"); state.trips = state.trips.filter(x=>x.id!==delId); state.activeId = state.trips[0].id; ui.section="overview"; delete pending[delId]; syncWasWaiting = false; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.removeTrip(delId); render(); toast("Trip deleted");
@@ -4178,7 +4179,7 @@
     if (!cloudReady()) { toast("Recently deleted needs a connection."); return; }
     let e;
     trashBusy = true;
-    try { e = await withTimeout(window.BCsync.getPath(TRASH_ROOT + "/" + id)); }
+    try { e = await withTimeout(window.BCsync.getPath(TRASH_ROOT + "/" + id), 15000); }
     catch (err) { console.warn("[Basecamp] restore read failed", err); toast("Couldn't restore — please try again"); return; }
     finally { trashBusy = false; }
     if (!e || typeof e !== "object") { openTrash(); return; }   // gone already (restored or emptied elsewhere) — refresh the list
@@ -4197,7 +4198,7 @@
     trashBusy = true;
     try {
       if (id in pending) { delete pending[id]; savePending(); }   // a stale unsent copy must not merge over the restore
-      try { await withTimeout(Promise.resolve().then(() => window.BCsync.writeTrip(id, trip))); }
+      try { await withTimeout(Promise.resolve().then(() => window.BCsync.writeTrip(id, trip)), 15000); }
       catch (err) { console.warn("[Basecamp] restore write failed", err); toast("Couldn't restore — please try again"); return; }
       if (!state.trips.find(x => x.id === id)) mergeIntoLocal(trip);   // the live listener may already have added it
       await dropTrash(id);
@@ -4213,7 +4214,7 @@
     const n = Number(el && el.dataset.count) || 0;
     confirmDialog("Empty Recently deleted?", "This permanently deletes "+n+" trip"+(n === 1 ? "" : "s")+". It can't be undone.", async () => {
       if (!cloudReady()) { toast("Recently deleted needs a connection."); return; }
-      try { await withTimeout(window.BCsync.removePath(TRASH_ROOT)); toast("Recently deleted is now empty"); }
+      try { await withTimeout(window.BCsync.removePath(TRASH_ROOT), 15000); toast("Recently deleted is now empty"); }
       catch (e) { console.warn("[Basecamp] empty Recently deleted failed", e); toast("Couldn't empty it — please try again"); }
       openTrash();
     }, "Delete forever", "danger");
