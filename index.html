@@ -220,7 +220,8 @@
   .receipt-thumb:active { transform: scale(.94); }
   .receipt-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .receipt-thumb.lg { width: 64px; height: 64px; border-radius: 12px; }
-  .receipt-thumb.ricon { display: flex; align-items: center; justify-content: center; line-height: 1; }
+  .receipt-thumb.ricon { display: flex; align-items: center; justify-content: center; line-height: 1; font-size: 1.5rem; }
+  .receipt-thumb.lg.ricon { font-size: 2.2rem; }
   .receipt-thumb.lg.empty { display: flex; align-items: center; justify-content: center; text-align: center;
     color: var(--muted); font-size: .68rem; line-height: 1.1; cursor: default; }
   .receipt-items { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 5px; }
@@ -1040,11 +1041,13 @@
      plus an in-memory map, so re-renders don't flicker). Stored photos are never deleted (append-only). */
   const RECEIPT_ROOT = "basecampReceipts", RECEIPT_STORED = "@stored";   // RECEIPT_STORED: edit-form marker for "stored photo, unchanged"
   const receiptPhotoMem = new Map();   // cache key -> data-URL
-  const receiptMoving = new Set();     // "tripId/receiptId" uploads in flight (never upload twice at once)
+  const receiptMoving = new Set();     // cache keys (tripId/receiptId[~photoV]) with an upload in flight (never upload one version twice at once)
   const receiptLookups = new Set();    // cache keys already looked up on this device (found, pending, or not there)
   // Cache key: tripId/receiptId, plus the photo version once a photo was replaced, so other devices don't keep showing an old copy.
   function receiptKey(tripId, r) { return tripId + "/" + r.id + (r.photoV ? "~" + r.photoV : ""); }
-  function receiptPath(tripId, rid) { return RECEIPT_ROOT + "/" + tripId + "/" + rid; }
+  // Server path for this receipt's photo version. A replaced photo (photoV set) gets its own path, so an
+  // earlier version is never overwritten (append-only). Always derived from the receipt as it was when read/uploaded.
+  function receiptPath(tripId, r) { return RECEIPT_ROOT + "/" + tripId + "/" + r.id + (r.photoV ? "~" + r.photoV : ""); }
   function receiptSyncReady() { const S = window.BCsync; return !!(S && S.ready && S.setPath && S.getPath); }
   function withTimeout(p, ms) {
     return new Promise((resolve, reject) => {
@@ -1054,25 +1057,27 @@
   }
   function findReceipt(tripId, rid) { const t = state && state.trips.find(x => x.id === tripId); return t ? findById(t.receipts || [], rid) : null; }
   // Upload, read back, compare. Resolves true only if the server copy is exactly what we wrote.
-  function uploadReceiptPhoto(tripId, rid, dataUrl) {
+  function uploadReceiptPhoto(path, dataUrl) {
     if (!receiptSyncReady() || !dataUrl || navigator.onLine === false) return Promise.resolve(false);
-    const S = window.BCsync, path = receiptPath(tripId, rid);
+    const S = window.BCsync;
     return withTimeout(Promise.resolve().then(() => S.setPath(path, dataUrl)).then(() => S.getPath(path)), 20000)
       .then(back => back === dataUrl).catch(() => false);
   }
   // Move one localOnly receipt's inline photo to its own place. Resolves true (moved / uploaded),
   // false (upload or check failed: stays inline) or null (nothing to do / already in flight).
   function moveReceiptPhoto(tripId, rid) {
-    const r0 = findReceipt(tripId, rid), mk = tripId + "/" + rid;
-    if (!r0 || !r0.localOnly || !r0.photo || receiptMoving.has(mk)) return Promise.resolve(null);
-    const dataUrl = r0.photo, key = receiptKey(tripId, r0);
+    const r0 = findReceipt(tripId, rid);
+    if (!r0 || !r0.localOnly || !r0.photo) return Promise.resolve(null);
+    // Snapshot this version now: a later replace (new photoV) gets its own path, key and move.
+    const dataUrl = r0.photo, pv = r0.photoV || 0, key = receiptKey(tripId, r0), path = receiptPath(tripId, r0), mk = key;
+    if (receiptMoving.has(mk)) return Promise.resolve(null);
     receiptMoving.add(mk);
-    return uploadReceiptPhoto(tripId, rid, dataUrl).then(ok => {
+    return uploadReceiptPhoto(path, dataUrl).then(ok => {
       if (!ok) return false;
       receiptPhotoMem.set(key, dataUrl);
       return idbSet("receipts", key, dataUrl).then(() => {
         const r = findReceipt(tripId, rid);   // re-resolve: a merge may have replaced the trip or receipt meanwhile
-        if (r && r.localOnly && r.photo === dataUrl) {
+        if (r && r.localOnly && r.photo === dataUrl && (r.photoV || 0) === pv) {   // still the version we uploaded
           delete r.photo; r.photoStored = true; delete r.localOnly;
           markPending(tripId); saveLocal(); flushTrip(tripId);
         }
@@ -3077,7 +3082,7 @@
     return idbGet("receipts", key).then(url => {
       if (typeof url === "string" && url) { receiptPhotoMem.set(key, url); return url; }
       if (!receiptSyncReady() || navigator.onLine === false) return null;
-      return withTimeout(Promise.resolve().then(() => window.BCsync.getPath(receiptPath(tripId, r.id))), 20000).then(v => {
+      return withTimeout(Promise.resolve().then(() => window.BCsync.getPath(receiptPath(tripId, r))), 20000).then(v => {
         if (typeof v !== "string" || !v) return null;
         receiptPhotoMem.set(key, v);
         return idbSet("receipts", key, v).then(() => v);
