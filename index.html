@@ -491,6 +491,15 @@
   .field.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   /* full-day hourly forecast */
   .day-loading { color: var(--muted); font-size: .92rem; text-align: center; padding: 26px 6px; line-height: 1.5; }
+  /* Recently deleted (trash) list */
+  .trash-list { display: flex; flex-direction: column; }
+  .trash-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--border); }
+  .trash-row:last-child { border-bottom: 0; }
+  .trash-main { flex: 1; min-width: 0; }
+  .trash-row > .btn { flex-shrink: 0; }
+  .trash-lock svg { width: 14px; height: 14px; vertical-align: -2px; color: var(--muted); }
+  .trash-msg { margin: 0; color: var(--muted); text-align: center; padding: 18px 4px; line-height: 1.5; }
+  .trash-empty { align-self: flex-start; }
   .day-summary { display: flex; flex-direction: column; gap: 2px; }
   .day-summary.manual { background: var(--info-soft); border-radius: 14px; padding: 12px 14px; }
   .ds-temps { font-family: var(--font-display); font-size: 2rem; line-height: 1.1; letter-spacing: -.02em; }
@@ -1714,6 +1723,7 @@
       }).join("") + '</nav>' +
       '<div class="sidebar-foot">' +
         '<button class="btn sm" data-action="export" title="Download a backup">'+I.download+' Backup</button>' +
+        '<button class="btn sm" data-action="open-trash" title="Trips deleted in the last 30 days">'+I.trash+' Recently deleted</button>' +
         (isAdmin() ? '<button class="btn sm" data-action="import" title="Restore from a backup (admin)">'+I.upload+' Restore</button>' : "") +
         themeSeg() +
         '<button class="btn sm" data-action="admin" title="Admin / activity tracker">'+I.lock+' Admin'+(isAdmin()?" (on)":"")+'</button>' +
@@ -1747,6 +1757,7 @@
     html += '<div class="section-title" style="margin-top:18px"><h3>Data &amp; admin</h3></div>';
     html += '<div class="card card-pad" style="display:flex;flex-direction:column;gap:10px">' +
       '<button class="btn" data-action="export">'+I.download+' Backup (download a copy)</button>' +
+      '<button class="btn" data-action="open-trash">'+I.trash+' Recently deleted</button>' +
       (isAdmin() ? '<button class="btn" data-action="import">'+I.upload+' Restore from backup</button>' : "") +
       '<button class="btn" data-action="admin">'+I.lock+' Admin'+(isAdmin()?" — unlocked":"")+'</button>' +
       '</div>';
@@ -3334,6 +3345,9 @@
     "new-trip": () => newTrip(),
     "edit-trip": () => editTrip(),
     export: () => doExport(),
+    "open-trash": () => openTrash(),
+    "trash-restore": (el) => restoreTrashed(el.dataset.id),
+    "trash-empty": (el) => emptyTrash(el),
     import: () => doImport(),
     admin: () => openAdminGate(),
     "change-who": () => ensureIdentity(true),
@@ -4078,14 +4092,131 @@
       onSubmit: async v => { try { const h = await sha256hex(v.pw); if (h === t.lockHash) { unlockTrip(t.id); state.activeId = t.id; wxMem = {}; saveLocal(); ui.section = "overview"; render(); toast("Unlocked"); } else { toast("Incorrect password"); promptTripPassword(t); } } catch (e) { console.warn("trip unlock failed", e); toast("Something went wrong — please try again"); } }
     });
   }
-  function withTripPassword(t, title, submitLabel, onOk) {
-    const cur = state.trips.find(x => x.id === t.id);
+  // detached: t is not in state.trips (a trip being restored from Recently deleted) — check against t itself.
+  function withTripPassword(t, title, submitLabel, onOk, detached) {
+    const cur = detached ? t : state.trips.find(x => x.id === t.id);
     if (!cur) { toast("That trip no longer exists"); return; }
     if (!cur.lockHash || isAdmin()) { onOk(cur); return; }
     openForm({ title: title, submitLabel: submitLabel,
       fields: [{ key:"pw", label:"Enter this trip's password", type:"password", required:true }],
-      onSubmit: async v => { try { const h = await sha256hex(v.pw); const live = state.trips.find(x => x.id === t.id); if (!live) { toast("That trip no longer exists"); return; } if (h === live.lockHash) onOk(live); else { toast("That's not this trip's password"); withTripPassword(live, title, submitLabel, onOk); } } catch (e) { console.warn("trip password check failed", e); toast("Something went wrong — please try again"); } }
+      onSubmit: async v => { try { const h = await sha256hex(v.pw); const live = detached ? t : state.trips.find(x => x.id === t.id); if (!live) { toast("That trip no longer exists"); return; } if (h === live.lockHash) onOk(live); else { toast("That's not this trip's password"); withTripPassword(live, title, submitLabel, onOk, detached); } } catch (e) { console.warn("trip password check failed", e); toast("Something went wrong — please try again"); } }
     });
+  }
+  /* ---------- Recently deleted (basecampTrash/<tripId>) ----------
+     Deleting a trip first copies it here (and reads the copy back) before removing trips/<id>.
+     Anyone can bring it back for 30 days; older entries are purged when the list loads and once per app start. */
+  const TRASH_ROOT = "basecampTrash", TRASH_DAYS = 30, DAY_MS = 86400000;
+  let trashBusy = false, trashPurgedThisStart = false;
+  function cloudReady() { const S = window.BCsync; return !!(S && S.ready && S.getPath && S.setPath && S.removePath) && navigator.onLine !== false; }
+  function withTimeout(p, ms) { return Promise.race([Promise.resolve(p), new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), ms || 15000))]); }
+  function trashExpired(e) { return typeof e.deletedAt === "number" && Date.now() - e.deletedAt > TRASH_DAYS * DAY_MS; }
+  function trashDaysLeft(e) { return Math.max(0, TRASH_DAYS - Math.floor((Date.now() - (Number(e.deletedAt) || 0)) / DAY_MS)); }
+  // The whole list, newest first. Firebase drops empty objects, so a missing root just means "nothing here".
+  async function loadTrash() {
+    const raw = await withTimeout(window.BCsync.getPath(TRASH_ROOT));
+    const all = (raw && typeof raw === "object") ? raw : {};
+    const keep = [];
+    Object.keys(all).forEach(id => {
+      const e = all[id]; if (!e || typeof e !== "object") return;
+      if (trashExpired(e)) { Promise.resolve(window.BCsync.removePath(TRASH_ROOT + "/" + id)).catch(err => console.warn("[Basecamp] trash purge failed", err)); return; }
+      keep.push(Object.assign({}, e, { id: id }));
+    });
+    keep.sort((a, b) => (Number(b.deletedAt) || 0) - (Number(a.deletedAt) || 0));
+    return keep;
+  }
+  function purgeTrashOnce() {
+    if (trashPurgedThisStart || !cloudReady()) return;
+    trashPurgedThisStart = true;
+    loadTrash().catch(e => console.warn("[Basecamp] trash purge skipped", e));
+  }
+  function dropTrash(id) { return withTimeout(window.BCsync.removePath(TRASH_ROOT + "/" + id)).catch(err => console.warn("[Basecamp] couldn't clear the Recently deleted entry", err)); }
+  // Delete = move to Recently deleted. Nothing changes unless the copy is confirmed saved.
+  async function trashTrip(tripId) {
+    if (trashBusy) return;
+    if (!cloudReady()) { toast("You need a connection to delete a trip"); return; }
+    const t = state.trips.find(x => x.id === tripId);
+    if (!t) { toast("That trip no longer exists"); return; }
+    if (state.trips.length < 2) return;   // the last trip can't be deleted (the button only shows with 2+)
+    const name = t.name;
+    const entry = { json: JSON.stringify(t), deletedAt: Date.now(), by: whoAmI() || "Someone", name: name, locked: !!t.lockHash };
+    const path = TRASH_ROOT + "/" + tripId;
+    trashBusy = true;
+    try {
+      await withTimeout(window.BCsync.setPath(path, entry));
+      const back = await withTimeout(window.BCsync.getPath(path));
+      if (!back || back.json !== entry.json) throw new Error("Recently deleted copy not found after saving");
+    } catch (e) { console.warn("[Basecamp] move to Recently deleted failed", e); toast("Couldn't delete — please try again"); return; }
+    finally { trashBusy = false; }
+    // safely in Recently deleted — now remove the trip exactly as before
+    const delId = tripId;
+    logActivity("deleted trip “"+name+"”"); state.trips = state.trips.filter(x=>x.id!==delId); state.activeId = state.trips[0].id; ui.section="overview"; delete pending[delId]; syncWasWaiting = false; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.removeTrip(delId); render(); toast("Trip deleted");
+  }
+  async function openTrash() {
+    const overlay = document.getElementById("overlay");
+    overlay.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
+      '<div class="modal-head"><h3>Recently deleted</h3><button class="icon-btn" data-close>'+I.x+'</button></div>' +
+      '<div class="modal-body" id="trashBody"><div class="day-loading">Loading…</div></div></div>';
+    overlay.classList.add("open");
+    const body = document.getElementById("trashBody");
+    const show = html => { if (document.getElementById("trashBody") === body) body.innerHTML = html; };   // not if the modal was closed/replaced
+    if (!cloudReady()) { show('<p class="trash-msg">Recently deleted needs a connection.</p>'); return; }
+    let list;
+    try { list = await loadTrash(); }
+    catch (e) { console.warn("[Basecamp] couldn't load Recently deleted", e); show('<p class="trash-msg">Recently deleted needs a connection.</p>'); return; }
+    if (!list.length) { show('<p class="trash-msg">Nothing here. Deleted trips stay for 30 days.</p>'); return; }
+    show('<div class="trash-list">' + list.map(e => {
+      const d = new Date(Number(e.deletedAt) || 0), left = trashDaysLeft(e);
+      return '<div class="trash-row"><div class="trash-main">' +
+        '<div class="row-title"><b>'+esc(e.name || "Untitled trip")+'</b>'+(e.locked ? ' <span class="trash-lock" title="Password-protected">'+I.lock+'</span>' : "")+'</div>' +
+        '<div class="row-sub">Deleted '+esc(MONTHS[d.getMonth()]+" "+d.getDate())+' by '+esc(e.by || "Someone")+' · '+left+' day'+(left === 1 ? "" : "s")+' left</div></div>' +
+        '<button class="btn sm" data-action="trash-restore" data-id="'+esc(e.id)+'">Restore</button></div>';
+    }).join("") + '</div>' +
+      (isAdmin() ? '<button class="btn danger trash-empty" data-action="trash-empty" data-count="'+list.length+'">'+I.trash+' Empty Recently deleted</button>' : ""));
+  }
+  async function restoreTrashed(id) {
+    if (trashBusy || !id) return;
+    if (!cloudReady()) { toast("Recently deleted needs a connection."); return; }
+    let e;
+    trashBusy = true;
+    try { e = await withTimeout(window.BCsync.getPath(TRASH_ROOT + "/" + id)); }
+    catch (err) { console.warn("[Basecamp] restore read failed", err); toast("Couldn't restore — please try again"); return; }
+    finally { trashBusy = false; }
+    if (!e || typeof e !== "object") { openTrash(); return; }   // gone already (restored or emptied elsewhere) — refresh the list
+    const name = e.name || "Trip";
+    if (state.trips.find(x => x.id === id)) { await dropTrash(id); toast(name+" is already back"); openTrash(); return; }
+    let trip = null; try { trip = JSON.parse(e.json); } catch (err) {}
+    if (!trip || typeof trip !== "object") { toast("Couldn't restore — please try again"); return; }
+    trip.id = id;
+    const askPw = !!trip.lockHash && !isAdmin();   // same rule as withTripPassword: admin isn't asked
+    withTripPassword(trip, "Restore "+name, "Restore", () => finishRestore(id, trip, name, askPw), true);
+  }
+  async function finishRestore(id, trip, name, pwEntered) {
+    if (trashBusy) return;
+    if (!cloudReady()) { toast("Recently deleted needs a connection."); return; }
+    if (state.trips.find(x => x.id === id)) { await dropTrash(id); toast(name+" is already back"); openTrash(); return; }
+    trashBusy = true;
+    try {
+      if (id in pending) { delete pending[id]; savePending(); }   // a stale unsent copy must not merge over the restore
+      try { await withTimeout(Promise.resolve().then(() => window.BCsync.writeTrip(id, trip))); }
+      catch (err) { console.warn("[Basecamp] restore write failed", err); toast("Couldn't restore — please try again"); return; }
+      if (!state.trips.find(x => x.id === id)) mergeIntoLocal(trip);   // the live listener may already have added it
+      await dropTrash(id);
+      if (pwEntered) unlockTrip(id);   // they just typed this trip's password
+      state.activeId = id; wxMem = {}; ui.section = "overview"; saveLocal();
+      closeModal();
+      logActivity("restored trip “"+name+"”");
+      render(); toast(name+" is back");
+    } finally { trashBusy = false; }
+  }
+  function emptyTrash(el) {
+    if (!isAdmin()) return;
+    const n = Number(el && el.dataset.count) || 0;
+    confirmDialog("Empty Recently deleted?", "This permanently deletes "+n+" trip"+(n === 1 ? "" : "s")+". It can't be undone.", async () => {
+      if (!cloudReady()) { toast("Recently deleted needs a connection."); return; }
+      try { await withTimeout(window.BCsync.removePath(TRASH_ROOT)); toast("Recently deleted is now empty"); }
+      catch (e) { console.warn("[Basecamp] empty Recently deleted failed", e); toast("Couldn't empty it — please try again"); }
+      openTrash();
+    }, "Delete forever", "danger");
   }
   function openTripLockManager(t) {
     if (t.lockHash) {
@@ -4139,7 +4270,7 @@
     if (state.trips.length > 1) {
       const foot = document.querySelector("#overlay .modal-foot");
       if (foot) { const b = document.createElement("button"); b.type="button"; b.className="btn danger"; b.style.marginRight="auto";
-        b.textContent = "Delete trip"; b.addEventListener("click", () => { closeModal(); withTripPassword(t, "Delete "+t.name, "Continue", tt => confirmDialog("Delete "+tt.name+"?", "This permanently removes the trip and all its data for everyone.", () => { const delId = tt.id; logActivity("deleted trip “"+tt.name+"”"); state.trips = state.trips.filter(x=>x.id!==delId); state.activeId = state.trips[0].id; ui.section="overview"; delete pending[delId]; syncWasWaiting = false; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.removeTrip(delId); render(); toast("Trip deleted"); })); });
+        b.textContent = "Delete trip"; b.addEventListener("click", () => { closeModal(); if (!cloudReady()) { toast("You need a connection to delete a trip"); return; } withTripPassword(t, "Delete "+t.name, "Continue", tt => confirmDialog("Delete "+tt.name+"?", "It moves to Recently deleted in Settings. Anyone in the group can bring it back for 30 days.", () => trashTrip(tt.id), "Delete")); });
         foot.insertBefore(b, foot.firstChild); }
     }
     // add a lock / password control into the modal footer
@@ -4279,7 +4410,7 @@
   }
   window.__bcApp = {
     getLocalTrips() { return state.trips; },
-    refresh() { render(); moveAllNewReceiptPhotos(); },   // called when sync becomes ready
+    refresh() { render(); moveAllNewReceiptPhotos(); purgeTrashOnce(); },   // called when sync becomes ready
     syncError() { toast("Sync issue — check the database rules in Firebase"); },
     flushPending: () => { flushPending(); moveAllNewReceiptPhotos(); },   // called on every (re)connect
     idb: { get: idbGet, set: idbSet, del: idbDel, keys: idbKeys },
@@ -4370,7 +4501,7 @@
       const onPath = (p, f) => { if (!pathOk(p)) return notAllowed(); try { return Promise.resolve(f()); } catch (e) { return Promise.reject(e); } };
       window.BCsync = {
         ready: true,
-        writeTrip(id, trip) { set(ref(db, "trips/" + id), JSON.stringify(trip)).catch(e => console.warn("write failed", e)); },
+        writeTrip(id, trip) { return set(ref(db, "trips/" + id), JSON.stringify(trip)).catch(e => { console.warn("write failed", e); throw e; }); },
         // Merge-write: fn(currentServerJSON) returns the JSON to store; Firebase re-runs it if the
         // trip changed underneath us, so nobody's edits are overwritten. Resolves {committed, value}.
         mergeTrip(id, fn) {
