@@ -1080,16 +1080,19 @@
     });
   }
   function findReceipt(tripId, rid) { const t = state && state.trips.find(x => x.id === tripId); return t ? findById(t.receipts || [], rid) : null; }
-  // Upload, read back, compare. Resolves true only if the server copy is exactly what we wrote.
+  // Read first, then upload, read back, compare. Resolves true only if the server copy is exactly this photo
+  // (already there counts), "taken" if the path already holds a DIFFERENT photo (never overwritten), else false.
   function uploadReceiptPhoto(path, dataUrl) {
     if (!receiptSyncReady() || !dataUrl || navigator.onLine === false) return Promise.resolve(false);
     const S = window.BCsync;
-    return withTimeout(Promise.resolve().then(() => S.setPath(path, dataUrl)).then(() => S.getPath(path)), 20000)
-      .then(back => back === dataUrl).catch(() => false);
+    return withTimeout(Promise.resolve().then(() => S.getPath(path)).then(have => {
+      if (have !== null && have !== undefined) return have === dataUrl ? true : "taken";
+      return Promise.resolve(S.setPath(path, dataUrl)).then(() => S.getPath(path)).then(back => back === dataUrl);
+    }), 20000).catch(() => false);
   }
   // Move one localOnly receipt's inline photo to its own place. Resolves true (moved / uploaded),
   // false (upload or check failed: stays inline) or null (nothing to do / already in flight).
-  function moveReceiptPhoto(tripId, rid) {
+  function moveReceiptPhoto(tripId, rid, tries) {
     const r0 = findReceipt(tripId, rid);
     if (!r0 || !r0.localOnly || !r0.photo) return Promise.resolve(null);
     // Snapshot this version now: a later replace (new photoV) gets its own path, key and move.
@@ -1097,6 +1100,16 @@
     if (receiptMoving.has(mk)) return Promise.resolve(null);
     receiptMoving.add(mk);
     return uploadReceiptPhoto(path, dataUrl).then(ok => {
+      if (ok === "taken") {
+        // Something else already sits at this version's path: never overwrite it. Give this photo a new
+        // version (so a new path) and try again; the copy already there stays untouched.
+        const r = findReceipt(tripId, rid);   // re-resolve: a merge may have replaced the trip or receipt meanwhile
+        if (!(r && r.localOnly && r.photo === dataUrl && (r.photoV || 0) === pv)) return null;   // changed meanwhile: its own move handles it
+        if ((tries || 0) >= 3) return false;
+        r.photoV = Math.max(Date.now(), pv + 1);
+        markPending(tripId); saveLocal();
+        return "retry";
+      }
       if (!ok) return false;
       receiptPhotoMem.set(key, dataUrl);
       return idbSet("receipts", key, dataUrl).then(() => {
@@ -1107,7 +1120,7 @@
         }
         return true;
       });
-    }).catch(() => false).then(res => { receiptMoving.delete(mk); return res; });
+    }).catch(() => false).then(res => { receiptMoving.delete(mk); return res === "retry" ? moveReceiptPhoto(tripId, rid, (tries || 0) + 1) : res; });
   }
   // Background step: move this device's not-yet-uploaded receipt photos (localOnly only).
   function moveNewReceiptPhotos(trip) {
@@ -3293,7 +3306,7 @@
     back.forEach(r => {
       t.people.push({ id: r.id, name: r.name || "", photo: r.photo || "" });
       if (!t.guests.some(g => g && g.personId === r.id)) t.guests.push({id:"g-" + r.id, personId:r.id, rsvp:"Yes", departure:"", carpool:"", driver:false});   // fixed id: every device heals to the same row
-      if (!healToasted.has(r.id)) { healToasted.add(r.id); toast((r.name || "Someone") + " was added back — they're still part of the trip's money"); }
+      if (!(t.lockHash && !isTripUnlocked(t)) && !healToasted.has(r.id)) { healToasted.add(r.id); toast((r.name || "Someone") + " was added back — they're still part of the trip's money"); }
     });
     t.removedPeople = t.removedPeople.filter(r => back.indexOf(r) < 0);
     return true;
@@ -4171,10 +4184,12 @@
      Deleting a trip first copies it here (and reads the copy back) before removing trips/<id>.
      Anyone can bring it back for 30 days; older entries are purged when the list loads and once per app start. */
   const TRASH_ROOT = "basecampTrash", TRASH_DAYS = 30, DAY_MS = 86400000;
-  let trashBusy = false, trashPurgedThisStart = false;
+  let trashBusy = false, trashPurgedThisStart = false, trashShownKeys = [];   // trashShownKeys: entry keys in the open list (what Empty removes)
   function cloudReady() { const S = window.BCsync; return !!(S && S.ready && S.getPath && S.setPath && S.removePath) && navigator.onLine !== false; }
   function trashExpired(e) { return typeof e.deletedAt === "number" && Date.now() - e.deletedAt > TRASH_DAYS * DAY_MS; }
   function trashDaysLeft(e) { return Math.max(0, TRASH_DAYS - Math.floor((Date.now() - (Number(e.deletedAt) || 0)) / DAY_MS)); }
+  // An entry's key is <tripId>, or <tripId>~<time> when a different copy of that trip was already here.
+  function trashTripId(key, e) { return (e && typeof e.tripId === "string" && e.tripId) || String(key).split("~")[0]; }
   // The whole list, newest first. Firebase drops empty objects, so a missing root just means "nothing here".
   async function loadTrash() {
     const raw = await withTimeout(window.BCsync.getPath(TRASH_ROOT), 15000);
@@ -4183,7 +4198,7 @@
     Object.keys(all).forEach(id => {
       const e = all[id]; if (!e || typeof e !== "object") return;
       if (trashExpired(e)) { Promise.resolve(window.BCsync.removePath(TRASH_ROOT + "/" + id)).catch(err => console.warn("[Basecamp] trash purge failed", err)); return; }
-      keep.push(Object.assign({}, e, { id: id }));
+      keep.push(Object.assign({}, e, { id: id, tripId: trashTripId(id, e) }));   // id = the entry's key
     });
     keep.sort((a, b) => (Number(b.deletedAt) || 0) - (Number(a.deletedAt) || 0));
     return keep;
@@ -4202,10 +4217,13 @@
     if (!t) { toast("That trip no longer exists"); return; }
     if (state.trips.length < 2) return;   // the last trip can't be deleted (the button only shows with 2+)
     const name = t.name;
-    const entry = { json: JSON.stringify(t), deletedAt: Date.now(), by: whoAmI() || "Someone", name: name, locked: !!t.lockHash };
-    const path = TRASH_ROOT + "/" + tripId;
+    const entry = { json: JSON.stringify(t), deletedAt: Date.now(), by: whoAmI() || "Someone", name: name, locked: !!t.lockHash, tripId: tripId };
+    let path = TRASH_ROOT + "/" + tripId;
     trashBusy = true;
     try {
+      // A different copy of this trip already in Recently deleted is never overwritten: this one gets its own key.
+      const prev = await withTimeout(window.BCsync.getPath(path), 15000);
+      if (prev && (typeof prev !== "object" || prev.json !== entry.json)) path = TRASH_ROOT + "/" + tripId + "~" + Date.now();
       await withTimeout(window.BCsync.setPath(path, entry), 15000);
       const back = await withTimeout(window.BCsync.getPath(path), 15000);
       if (!back || back.json !== entry.json) throw new Error("Recently deleted copy not found after saving");
@@ -4229,6 +4247,7 @@
     let list;
     try { list = await loadTrash(); }
     catch (e) { console.warn("[Basecamp] couldn't load Recently deleted", e); show('<p class="trash-msg">Recently deleted needs a connection.</p>'); return; }
+    if (document.getElementById("trashBody") === body) trashShownKeys = list.map(e => e.id);   // exactly what this list shows
     if (!list.length) { show('<p class="trash-msg">Nothing here. Deleted trips stay for 30 days.</p>'); return; }
     show('<div class="trash-list">' + list.map(e => {
       const d = new Date(Number(e.deletedAt) || 0), left = trashDaysLeft(e);
@@ -4248,25 +4267,34 @@
     catch (err) { console.warn("[Basecamp] restore read failed", err); toast("Couldn't restore — please try again"); return; }
     finally { trashBusy = false; }
     if (!e || typeof e !== "object") { openTrash(); return; }   // gone already (restored or emptied elsewhere) — refresh the list
-    const name = e.name || "Trip";
-    if (state.trips.find(x => x.id === id)) { await dropTrash(id); toast(name+" is already back"); openTrash(); return; }
+    const name = e.name || "Trip", key = id, tripId = trashTripId(key, e);   // id here = the entry's key
+    if (await alreadyBack(key, tripId, e, name)) return;
     let trip = null; try { trip = JSON.parse(e.json); } catch (err) {}
     if (!trip || typeof trip !== "object") { toast("Couldn't restore — please try again"); return; }
-    trip.id = id;
+    trip.id = tripId;
     const askPw = !!trip.lockHash && !isAdmin();   // same rule as withTripPassword: admin isn't asked
-    withTripPassword(trip, "Restore "+name, "Restore", () => finishRestore(id, trip, name, askPw), true);
+    withTripPassword(trip, "Restore "+name, "Restore", () => finishRestore(key, tripId, trip, name, askPw, e), true);
   }
-  async function finishRestore(id, trip, name, pwEntered) {
+  // The trip is live again (restored elsewhere, or never really gone). Only a copy identical to the live trip
+  // is cleared; a different copy stays in the list, so nothing is lost.
+  async function alreadyBack(key, tripId, e, name) {
+    const live = state.trips.find(x => x.id === tripId);
+    if (!live) return false;
+    if (e && typeof e.json === "string" && (e.json === JSON.stringify(live) || e.json === lastServer[tripId])) await dropTrash(key);
+    toast(name+" is already back"); openTrash();
+    return true;
+  }
+  async function finishRestore(key, id, trip, name, pwEntered, e) {   // key = the Recently deleted entry, id = the trip
     if (trashBusy) return;
     if (!cloudReady()) { toast("Recently deleted needs a connection."); return; }
-    if (state.trips.find(x => x.id === id)) { await dropTrash(id); toast(name+" is already back"); openTrash(); return; }
+    if (await alreadyBack(key, id, e, name)) return;
     trashBusy = true;
     try {
       if (id in pending) { delete pending[id]; savePending(); }   // a stale unsent copy must not merge over the restore
       try { await withTimeout(Promise.resolve().then(() => window.BCsync.writeTrip(id, trip)), 15000); }
       catch (err) { console.warn("[Basecamp] restore write failed", err); toast("Couldn't restore — please try again"); return; }
       if (!state.trips.find(x => x.id === id)) mergeIntoLocal(trip);   // the live listener may already have added it
-      await dropTrash(id);
+      await dropTrash(key);
       if (pwEntered) unlockTrip(id);   // they just typed this trip's password
       state.activeId = id; wxMem = {}; ui.section = "overview"; saveLocal();
       closeModal();
@@ -4276,10 +4304,12 @@
   }
   function emptyTrash(el) {
     if (!isAdmin()) return;
-    const n = Number(el && el.dataset.count) || 0;
+    const keys = trashShownKeys.slice(), n = keys.length;   // only the entries on screen: one added since stays
+    if (!n) return;
     confirmDialog("Empty Recently deleted?", "This permanently deletes "+n+" trip"+(n === 1 ? "" : "s")+". It can't be undone.", async () => {
       if (!cloudReady()) { toast("Recently deleted needs a connection."); return; }
-      try { await withTimeout(window.BCsync.removePath(TRASH_ROOT), 15000); toast("Recently deleted is now empty"); }
+      const upd = {}; keys.forEach(k => { upd[TRASH_ROOT + "/" + k] = null; });
+      try { if (!window.BCsync.updatePaths) throw new Error("no updatePaths"); await withTimeout(window.BCsync.updatePaths(upd), 15000); toast("Recently deleted is now empty"); }
       catch (e) { console.warn("[Basecamp] empty Recently deleted failed", e); toast("Couldn't empty it — please try again"); }
       openTrash();
     }, "Delete forever", "danger");
@@ -4324,7 +4354,7 @@
       upd[BACKUP_ROOT + "/index/" + today] = { ts: ts, by: by, count: names.length, names: names };
       await withTimeout(window.BCsync.updatePaths(upd), 15000);
       await pruneBackups();
-    } catch (e) { console.warn("[Basecamp] daily backup skipped", e); }
+    } catch (e) { console.warn("[Basecamp] daily backup skipped", e); if (dailyBackupDate === today) dailyBackupDate = ""; }   // failed: a later refresh / sync update tries again
   }
   // This device's own copy for today (newest 7 kept). Tried at start and again when the shared trips arrive.
   function deviceBackup() {
