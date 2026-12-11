@@ -500,6 +500,13 @@
   .trash-lock svg { width: 14px; height: 14px; vertical-align: -2px; color: var(--muted); }
   .trash-msg { margin: 0; color: var(--muted); text-align: center; padding: 18px 4px; line-height: 1.5; }
   .trash-empty { align-self: flex-start; }
+  /* Backups list */
+  .backup-intro { margin: 0; color: var(--muted); line-height: 1.5; }
+  .backup-note { margin: 10px 0 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
+  button.backup-row { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--border); font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  button.backup-row:last-child { border-bottom: 0; }
+  .backup-chev { flex: none; display: flex; color: var(--muted); }
+  .backup-chev svg { width: 18px; height: 18px; transform: rotate(-90deg); }
   .day-summary { display: flex; flex-direction: column; gap: 2px; }
   .day-summary.manual { background: var(--info-soft); border-radius: 14px; padding: 12px 14px; }
   .ds-temps { font-family: var(--font-display); font-size: 2rem; line-height: 1.1; letter-spacing: -.02em; }
@@ -1393,6 +1400,7 @@
     render();
     if (isAdmin()) startActivityWatch();
     maybeShowWhatsNew(freshInstall);   // once, after the normal load/render
+    deviceBackup();   // this device's daily copy (sync or not)
     setTimeout(function () { ensureIdentity(); }, 800);
   }
 
@@ -1724,6 +1732,7 @@
       '<div class="sidebar-foot">' +
         '<button class="btn sm" data-action="export" title="Download a backup">'+I.download+' Backup</button>' +
         '<button class="btn sm" data-action="open-trash" title="Trips deleted in the last 30 days">'+I.trash+' Recently deleted</button>' +
+        '<button class="btn sm" data-action="open-backups" title="Daily copies of every trip">'+I.refresh+' Backups</button>' +
         (isAdmin() ? '<button class="btn sm" data-action="import" title="Restore from a backup (admin)">'+I.upload+' Restore</button>' : "") +
         themeSeg() +
         '<button class="btn sm" data-action="admin" title="Admin / activity tracker">'+I.lock+' Admin'+(isAdmin()?" (on)":"")+'</button>' +
@@ -1758,6 +1767,7 @@
     html += '<div class="card card-pad" style="display:flex;flex-direction:column;gap:10px">' +
       '<button class="btn" data-action="export">'+I.download+' Backup (download a copy)</button>' +
       '<button class="btn" data-action="open-trash">'+I.trash+' Recently deleted</button>' +
+      '<button class="btn" data-action="open-backups">'+I.refresh+' Backups</button>' +
       (isAdmin() ? '<button class="btn" data-action="import">'+I.upload+' Restore from backup</button>' : "") +
       '<button class="btn" data-action="admin">'+I.lock+' Admin'+(isAdmin()?" — unlocked":"")+'</button>' +
       '</div>';
@@ -3348,6 +3358,9 @@
     "open-trash": () => openTrash(),
     "trash-restore": (el) => restoreTrashed(el.dataset.id),
     "trash-empty": (el) => emptyTrash(el),
+    "open-backups": () => openBackups(),
+    "backup-open": (el) => openBackupSnap(el.dataset.key, el.dataset.src),
+    "backup-restore": (el) => askRestoreBackup(el.dataset.id),
     import: () => doImport(),
     admin: () => openAdminGate(),
     "change-who": () => ensureIdentity(true),
@@ -4219,6 +4232,190 @@
       openTrash();
     }, "Delete forever", "danger");
   }
+  /* ---------- Daily backups (basecampBackups/snaps/<key> + basecampBackups/index/<key>) ----------
+     Once per app start, after the first full trips list arrives, the first device to open the app that day
+     saves a copy of every trip (key = local date YYYY-MM-DD). The newest 30 are kept online.
+     Every device also keeps its own copy of the last 7 days (IndexedDB "snaps"), sync or not.
+     Before an admin replaces trips, a fresh copy is forced under <date>T<HHMM> (index entry forced:true). */
+  const BACKUP_ROOT = "basecampBackups", BACKUP_KEEP = 30, DEVICE_SNAP_KEEP = 7;
+  let backupFirstRemote = false, dailyBackupStarted = false, deviceBackupDone = false, deviceBackupRun = null;
+  let backupBusy = false, backupView = null;
+  // Every real trip as { id: JSON } — the placeholder/seed trip is left out.
+  function backupTripsNow() {
+    const trips = {};
+    (state.trips || []).forEach(t => { if (t && t.id && !isPlaceholder(t.id)) trips[t.id] = JSON.stringify(t); });
+    return trips;
+  }
+  function backupNames(trips) { return Object.keys(trips).map(id => { const t = parseOr(trips[id]); return (t && t.name) || "Untitled trip"; }); }
+  // Keep the newest 30 online copies. Keys sort by date; a forced copy sorts right after its day.
+  async function pruneBackups() {
+    const idx = await withTimeout(window.BCsync.getPath(BACKUP_ROOT + "/index"), 15000);
+    const keys = Object.keys(isObj(idx) ? idx : {}).sort();
+    const old = keys.slice(0, Math.max(0, keys.length - BACKUP_KEEP));
+    if (!old.length) return;
+    const upd = {};
+    old.forEach(k => { upd[BACKUP_ROOT + "/snaps/" + k] = null; upd[BACKUP_ROOT + "/index/" + k] = null; });
+    await withTimeout(window.BCsync.updatePaths(upd), 15000);
+  }
+  async function dailyBackup() {
+    if (dailyBackupStarted || !backupFirstRemote || !cloudReady() || !window.BCsync.updatePaths) return;
+    dailyBackupStarted = true;
+    try {
+      const today = todayISO();
+      const have = await withTimeout(window.BCsync.getPath(BACKUP_ROOT + "/index/" + today), 15000);
+      if (have) return;   // someone already saved today's copy
+      const trips = backupTripsNow(), names = backupNames(trips);
+      if (!names.length) return;   // never back up an empty or seed-only list
+      const ts = Date.now(), by = whoAmI() || "Someone", upd = {};
+      upd[BACKUP_ROOT + "/snaps/" + today] = { ts: ts, by: by, trips: trips };
+      upd[BACKUP_ROOT + "/index/" + today] = { ts: ts, by: by, count: names.length, names: names };
+      await withTimeout(window.BCsync.updatePaths(upd), 15000);
+      await pruneBackups();
+    } catch (e) { console.warn("[Basecamp] daily backup skipped", e); }
+  }
+  // This device's own copy for today (newest 7 kept). Tried at start and again when the shared trips arrive.
+  function deviceBackup() {
+    if (deviceBackupDone) return Promise.resolve();
+    if (deviceBackupRun) return deviceBackupRun;
+    deviceBackupRun = (async () => {
+      try {
+        const today = todayISO();
+        if (await idbGet("snaps", today)) { deviceBackupDone = true; return; }
+        const trips = backupTripsNow();
+        if (!Object.keys(trips).length) return;   // seed-only: try again once the shared trips arrive
+        await idbSet("snaps", today, { ts: Date.now(), trips: trips });
+        deviceBackupDone = true;
+        const keys = (await idbKeys("snaps")).map(String).sort();
+        const old = keys.slice(0, Math.max(0, keys.length - DEVICE_SNAP_KEEP));
+        for (const k of old) await idbDel("snaps", k);
+      } catch (e) { console.warn("[Basecamp] on-device backup skipped", e); }
+      finally { deviceBackupRun = null; }
+    })();
+    return deviceBackupRun;
+  }
+  // A fresh online copy of every trip, made right before an admin replaces trips. Resolves true once saved.
+  async function forcedBackup() {
+    try {
+      if (!cloudReady() || !window.BCsync.updatePaths) return false;
+      const n = new Date();
+      const key = todayISO() + "T" + String(n.getHours()).padStart(2, "0") + String(n.getMinutes()).padStart(2, "0");
+      let trips = backupTripsNow();
+      // a second restore in the same minute adds to that copy — it never overwrites what the first one saved
+      const prev = await withTimeout(window.BCsync.getPath(BACKUP_ROOT + "/snaps/" + key), 15000);
+      if (isObj(prev) && isObj(prev.trips)) trips = Object.assign(trips, prev.trips);
+      const names = backupNames(trips);
+      if (!names.length) return true;   // no real trips to save
+      const ts = n.getTime(), by = whoAmI() || "Someone", upd = {};
+      upd[BACKUP_ROOT + "/snaps/" + key] = { ts: ts, by: by, trips: trips };
+      upd[BACKUP_ROOT + "/index/" + key] = { ts: ts, by: by, count: names.length, names: names, forced: true };
+      await withTimeout(window.BCsync.updatePaths(upd), 15000);
+      pruneBackups().catch(e => console.warn("[Basecamp] backup clean-up skipped", e));
+      return true;
+    } catch (e) { console.warn("[Basecamp] fresh backup failed", e); return false; }
+  }
+  function backupDate(key) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(key || ""); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; }
+  function backupDayLabel(key) { const d = backupDate(key); return d ? DAYS[d.getDay()] + ", " + MONTHS[d.getMonth()] + " " + d.getDate() : String(key || ""); }
+  function backupShortLabel(key) { const d = backupDate(key); return d ? MONTHS[d.getMonth()] + " " + d.getDate() : String(key || ""); }
+  function backupTimeLabel(key) { const m = /T(\d{2})(\d{2})/.exec(key || ""); if (!m) return ""; const h = +m[1]; return ((h % 12) || 12) + ":" + m[2] + " " + (h < 12 ? "am" : "pm"); }
+  function backupTripCount(n) { return n + " trip" + (n === 1 ? "" : "s"); }
+  async function openBackups() {
+    const overlay = document.getElementById("overlay");
+    overlay.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
+      '<div class="modal-head"><h3>Backups</h3><button class="icon-btn" data-close>'+I.x+'</button></div>' +
+      '<div class="modal-body"><p class="backup-intro">Basecamp saves a copy of every trip each day — the last 30 days online and the last 7 on this device.</p>' +
+      '<div id="backupBody"><div class="day-loading">Loading…</div></div></div></div>';
+    overlay.classList.add("open");
+    const body = document.getElementById("backupBody");
+    const show = html => { if (document.getElementById("backupBody") === body) body.innerHTML = html; };   // not if the modal was closed/replaced
+    const rows = {};   // key -> { key, count, src, forced }
+    let onlineOk = false;
+    if (cloudReady()) {
+      try {
+        const idx = await withTimeout(window.BCsync.getPath(BACKUP_ROOT + "/index"), 15000);
+        onlineOk = true;
+        if (isObj(idx)) Object.keys(idx).forEach(k => { const e = idx[k]; if (isObj(e)) rows[k] = { key: k, count: Number(e.count) || 0, src: "online", forced: !!e.forced }; });
+      } catch (e) { console.warn("[Basecamp] couldn't load online backups", e); }
+    }
+    const keys = await idbKeys("snaps");
+    for (const k of keys) {
+      const key = String(k);
+      if (rows[key]) continue;   // the same day is online too: one row, shown as online
+      const snap = await idbGet("snaps", k);
+      if (isObj(snap) && isObj(snap.trips)) rows[key] = { key: key, count: Object.keys(snap.trips).length, src: "device", forced: false };
+    }
+    const list = Object.keys(rows).sort().reverse().map(k => rows[k]);
+    const admin = isAdmin();
+    const sub = r => backupTripCount(r.count) + " · " + (r.src === "online" ? "online" : "on this device") + (r.forced ? " · saved before a restore at " + backupTimeLabel(r.key) : "");
+    let html = "";
+    if (!onlineOk) html += '<p class="backup-note" style="margin:0 0 6px">Online backups need a connection.</p>';
+    if (!list.length) html += '<p class="trash-msg">No backups yet.</p>';
+    else html += '<div class="trash-list">' + list.map(r => {
+      const inner = '<div class="trash-main"><div class="row-title"><b>'+esc(backupDayLabel(r.key))+'</b></div><div class="row-sub">'+esc(sub(r))+'</div></div>';
+      return admin
+        ? '<button class="trash-row backup-row" data-action="backup-open" data-key="'+esc(r.key)+'" data-src="'+r.src+'">'+inner+'<span class="backup-chev">'+I.chevron+'</span></button>'
+        : '<div class="trash-row">'+inner+'</div>';
+    }).join("") + '</div>';
+    if (!admin) html += '<p class="backup-note">Only an admin can restore a trip from a backup.</p>';
+    show(html);
+  }
+  async function openBackupSnap(key, src) {
+    if (!isAdmin() || !key) return;
+    backupView = null;
+    const overlay = document.getElementById("overlay");
+    overlay.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
+      '<div class="modal-head"><h3>'+esc("Restore from " + backupDayLabel(key))+'</h3><button class="icon-btn" data-close>'+I.x+'</button></div>' +
+      '<div class="modal-body" id="backupSnapBody"><div class="day-loading">Loading…</div></div></div>';
+    overlay.classList.add("open");
+    const body = document.getElementById("backupSnapBody");
+    const show = html => { if (document.getElementById("backupSnapBody") === body) body.innerHTML = html; };
+    let snap = null;
+    if (src === "online") {
+      if (!cloudReady()) { show('<p class="trash-msg">Online backups need a connection.</p>'); return; }
+      try { snap = await withTimeout(window.BCsync.getPath(BACKUP_ROOT + "/snaps/" + key), 15000); }
+      catch (e) { console.warn("[Basecamp] couldn't load that backup", e); }
+    } else snap = await idbGet("snaps", key);
+    const trips = isObj(snap) && isObj(snap.trips) ? snap.trips : null;
+    if (!trips) { show('<p class="trash-msg">Couldn\'t open this backup — please try again.</p>'); return; }
+    const items = Object.keys(trips).map(id => { const t = parseOr(trips[id]); return isObj(t) ? { id: id, name: t.name || "Untitled trip", locked: !!t.lockHash } : null; }).filter(Boolean);
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    if (document.getElementById("backupSnapBody") !== body) return;
+    backupView = { key: key, trips: trips };
+    if (!items.length) { show('<p class="trash-msg">This backup has no trips.</p>'); return; }
+    show('<div class="trash-list">' + items.map(it =>
+      '<div class="trash-row"><div class="trash-main"><div class="row-title"><b>'+esc(it.name)+'</b>'+(it.locked ? ' <span class="trash-lock" title="Password-protected">'+I.lock+'</span>' : "")+'</div></div>' +
+      '<button class="btn sm" data-action="backup-restore" data-id="'+esc(it.id)+'">Restore</button></div>').join("") + '</div>');
+  }
+  function askRestoreBackup(id) {
+    const v = backupView;
+    if (!isAdmin() || !v || !id || typeof v.trips[id] !== "string") return;
+    const t = parseOr(v.trips[id]); if (!isObj(t)) return;
+    const name = t.name || "Untitled trip", json = v.trips[id], key = v.key;
+    confirmDialog("Restore " + name + "?", "Its current version is saved in a fresh backup first. Then it's replaced, for everyone, with the copy from " + backupDayLabel(key) + ".",
+      () => restoreFromBackup(id, json, key), "Restore");
+  }
+  // Admin only. Fresh backup first, then the online write; this device changes only once the server has the copy.
+  async function restoreFromBackup(id, json, key) {
+    if (!isAdmin() || backupBusy) return;
+    const trip = parseOr(json);
+    if (!isObj(trip)) { toast("Couldn't restore — please try again"); return; }
+    trip.id = id;
+    const name = trip.name || "Untitled trip", data = JSON.stringify(trip);
+    backupBusy = true;
+    try {
+      if (!(await forcedBackup())) { toast("Couldn't make a fresh backup — nothing was changed"); return; }
+      try { await withTimeout(Promise.resolve().then(() => window.BCsync.writeTrip(id, JSON.parse(data))), 15000); }
+      catch (e) { console.warn("[Basecamp] backup restore write failed", e); toast("Couldn't restore — please try again"); return; }
+      if (id in pending) { delete pending[id]; savePending(); }   // a stale unsent copy must not merge over the restore
+      const local = JSON.parse(data); ensureShape(local);
+      const i = state.trips.findIndex(x => x.id === id);   // re-resolved: things may have changed while we waited
+      if (i >= 0) state.trips[i] = local; else state.trips.push(local);   // deleted since? it's added back
+      lastServer[id] = data;
+      saveLocal();
+      state.activeId = id; wxMem = {}; ui.section = "overview"; saveLocal();
+      logActivity("restored " + name + " from the " + backupShortLabel(key) + " backup");
+      render(); toast(name + " restored from " + backupShortLabel(key));
+    } finally { backupBusy = false; }
+  }
   function openTripLockManager(t) {
     if (t.lockHash) {
       const admin = isAdmin();
@@ -4309,10 +4506,11 @@
       inp.addEventListener("change", () => {
         const file = inp.files[0]; if (!file) return;
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onload = async () => {
           try {
             const data = JSON.parse(reader.result);
             if (!data || !Array.isArray(data.trips)) throw new Error("bad");
+            if (!(await forcedBackup())) { toast("Couldn't make a fresh backup — nothing was changed"); return; }
             state = data;
             if (state.theme !== "light" && state.theme !== "dark") state.theme = "light";
             if (!state.activeId || !state.trips.find(t=>t.id===state.activeId)) state.activeId = state.trips[0].id;
@@ -4411,7 +4609,7 @@
   }
   window.__bcApp = {
     getLocalTrips() { return state.trips; },
-    refresh() { render(); moveAllNewReceiptPhotos(); purgeTrashOnce(); },   // called when sync becomes ready
+    refresh() { render(); moveAllNewReceiptPhotos(); purgeTrashOnce(); dailyBackup(); },   // called when sync becomes ready
     syncError() { toast("Sync issue — check the database rules in Firebase"); },
     flushPending: () => { flushPending(); moveAllNewReceiptPhotos(); },   // called on every (re)connect
     idb: { get: idbGet, set: idbSet, del: idbDel, keys: idbKeys },
@@ -4426,6 +4624,7 @@
       saveLocal();
       if (!isEditing()) render();
       flushPending();   // anything still unsent goes up now that we're connected
+      backupFirstRemote = true; dailyBackup(); deviceBackup();   // the full shared list is here: safe to back up
     }
   };
   // Bring one server copy of a trip into local state. If this device has unsent edits for it,
