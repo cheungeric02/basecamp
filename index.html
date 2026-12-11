@@ -1133,11 +1133,23 @@
   const editSeq = {};      // tripId -> local edit counter (detects edits made while an upload is in flight)
   const flushState = {};   // tripId -> "busy" | "again"
   function savePending() {
-    try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); }
-    catch (e) {
-      // storage full: keep the pending flags without base copies (merge then keeps both sides' items)
-      Object.keys(pending).forEach(k => { pending[k] = ""; });
-      try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (e2) {}
+    const put = () => { try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); return true; } catch (e) { return false; } };
+    if (!put()) {
+      // Storage full. A base copy is what lets the merge tell "we removed it" (e.g. a trip lock) from "it's new",
+      // so give them up only as a last resort. First drop the weather cache (it's fetched again when needed)...
+      const wx = [];
+      try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf(WX_LS_PREFIX) === 0) wx.push(k); } } catch (e) {}
+      wx.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+      let ok = wx.length > 0 && put();
+      // ...then blank the largest base copy, one at a time. Without a base the pending flag still holds,
+      // and the merge then keeps both sides' items.
+      while (!ok) {
+        let big = null;
+        Object.keys(pending).forEach(k => { if (pending[k] && (big === null || pending[k].length > pending[big].length)) big = k; });
+        if (big === null) break;   // every base is blank already (the old "blank everything" fallback)
+        pending[big] = "";
+        ok = put();
+      }
     }
     updateSyncStatus();
   }
@@ -1388,6 +1400,7 @@
       saveLocal();
     }
     // migrate: ensure fields exist
+    let healedAtStart = false;
     state.trips.forEach(t => {
       ["weather","meals","shopping","roles","schedule","packing","guests","budget","settlements","checklist","people","todos"].forEach(k => { if (!Array.isArray(t[k])) t[k] = []; });
       if (typeof t.notes !== "string") t.notes = "";
@@ -1395,7 +1408,9 @@
       // with no unsent edits, our saved copy is what the server last gave us — the merge base for the next edit
       if (!(t.id in pending)) lastServer[t.id] = JSON.stringify(t);
       mergePersonalLists(t);
+      if (healRemovedPeople(t)) { markPending(t.id); healedAtStart = true; }   // base = the copy before the fix
     });
+    if (healedAtStart) saveLocal();
     if (state.theme !== "light" && state.theme !== "dark") { state.theme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light"; }
     applyTheme();
     render();
@@ -3193,13 +3208,15 @@
   // so removal is refused until it's all cleared. Only "live" money counts — the same expenses and
   // priced, bought shopping items settleBalances uses: ones they paid for, ones whose cost they share
   // (named in the split, or an "everyone" split), plus settled payments they're in and any leftover balance.
+  // Also asked about removed people (healRemovedPeople): an "everyone" split only covers people still on the trip.
   function personMoney(trip, pid) {
     const inList = a => Array.isArray(a) && a.indexOf(pid) >= 0;
+    const member = (trip.people||[]).some(p => p && p.id === pid);
     let paid = 0, shares = 0, payments = 0;
     const check = (payer, split, live) => {
       if (!live) return;
       if (payer === pid) { paid++; return; }
-      if (inList(split) || !(Array.isArray(split) && split.length)) shares++;
+      if (inList(split) || (member && !(Array.isArray(split) && split.length))) shares++;
     };
     (trip.budget||[]).forEach(e => check(e.paidBy, e.splitAmong, !!e.paidBy && !!Number(e.amount)));
     (trip.shopping||[]).forEach(s => check(s.paidBy, s.splitAmong, !!(s.gotIt && Number(s.price) > 0 && s.paidBy)));
@@ -3225,6 +3242,14 @@
     // name-keyed (older) personal lists that belong to them — work these out before they leave t.people
     const pp = isObj(t.personalPacking) ? t.personalPacking : null;
     const oldKeys = pp ? Object.keys(pp).filter(k => { const p = personForName(t, k); return !!p && p.id === pid; }) : [];
+    // Remember who left: if another device gave them money at the same moment, the merge keeps that money
+    // and healRemovedPeople() brings them back instead of leaving it pointing at nobody.
+    const gone = (t.people||[]).find(p => p && p.id === pid);
+    if (gone) {
+      t.removedPeople = (Array.isArray(t.removedPeople) ? t.removedPeople : []).filter(r => !(r && r.id === pid));
+      const photo = (typeof gone.photo === "string" && gone.photo.length < 20 * 1024) ? gone.photo : "";
+      t.removedPeople.push({ id: pid, name: gone.name || "", photo, removedAt: Date.now() });
+    }
     t.people = (t.people||[]).filter(p => p.id !== pid);
     t.guests = (t.guests||[]).filter(g => g.personId !== pid);
     (t.roles||[]).forEach(r => { if (r.personId === pid) r.personId = ""; });
@@ -3246,6 +3271,24 @@
     if (isObj(t.personalMerged)) delete t.personalMerged[pid];
     oldKeys.forEach(k => { delete pp[k]; });
     filterPacking.delete(pid); filterShopping.delete(pid);
+  }
+  // A removed person whom live money still names (paid, in the split, or a payment — personMoney's test)
+  // goes back on the trip, with the guest row add-person makes. Only call this for live trips in state.trips:
+  // the caller marks the trip pending when it returns true. Never re-add people from anywhere else.
+  const healToasted = new Set();   // once per person per session
+  function healRemovedPeople(t) {
+    if (!t || !Array.isArray(t.removedPeople) || !t.removedPeople.length) return false;
+    if (!Array.isArray(t.people)) t.people = [];
+    if (!Array.isArray(t.guests)) t.guests = [];
+    const back = t.removedPeople.filter(r => r && r.id != null && !t.people.some(p => p && p.id === r.id) && personMoney(t, r.id).any);
+    if (!back.length) return false;
+    back.forEach(r => {
+      t.people.push({ id: r.id, name: r.name || "", photo: r.photo || "" });
+      if (!t.guests.some(g => g && g.personId === r.id)) t.guests.push({id:uid(), personId:r.id, rsvp:"Yes", departure:"", carpool:"", driver:false});
+      if (!healToasted.has(r.id)) { healToasted.add(r.id); toast((r.name || "Someone") + " was added back — they're still part of the trip's money"); }
+    });
+    t.removedPeople = t.removedPeople.filter(r => back.indexOf(r) < 0);
+    return true;
   }
 
   /* ---------- Receipts ---------- */
@@ -4420,6 +4463,7 @@
       const i = state.trips.findIndex(x => x.id === id);   // re-resolved: things may have changed while we waited
       if (i >= 0) state.trips[i] = local; else state.trips.push(local);   // deleted since? it's added back
       lastServer[id] = data;
+      if (healRemovedPeople(local)) { markPending(id); flushTrip(id); }
       saveLocal();
       state.activeId = id; wxMem = {}; ui.section = "overview"; saveLocal();
       logActivity("restored " + name + " from the " + backupShortLabel(key) + " backup");
@@ -4524,7 +4568,7 @@
             state = data;
             if (state.theme !== "light" && state.theme !== "dark") state.theme = "light";
             if (!state.activeId || !state.trips.find(t=>t.id===state.activeId)) state.activeId = state.trips[0].id;
-            state.trips.forEach(t => ensureShape(t));
+            state.trips.forEach(t => { ensureShape(t); healRemovedPeople(t); });   // all of them are uploaded just below
             ui.section = "overview"; applyTheme(); pending = {}; syncWasWaiting = false; savePending(); saveLocal(); if (window.BCsync && window.BCsync.ready) window.BCsync.writeAll(state.trips); render();
             toast("Backup restored (" + data.trips.length + " trip" + (data.trips.length===1?"":"s") + ")");
           } catch (e) { toast("Couldn't read that file — is it a Basecamp backup?"); }
@@ -4565,7 +4609,7 @@
     return /(water|juice|soda|\bpop\b|cola|beer|wine|coffee|tea|lemonade|gatorade|cider|cocktail|vodka|whisk|\brum\b|seltzer|sparkling|\bmilk\b|drink|\bale\b|smoothie)/i.test(name || "") ? "Drinks" : "Food";
   }
   function ensureShape(t) {
-    ["weather","meals","shopping","roles","schedule","packing","guests","budget","settlements","checklist","people","todos","receipts"].forEach(k => { if (!Array.isArray(t[k])) t[k] = []; });
+    ["weather","meals","shopping","roles","schedule","packing","guests","budget","settlements","checklist","people","todos","receipts","removedPeople"].forEach(k => { if (!Array.isArray(t[k])) t[k] = []; });
     if (typeof t.notes !== "string") t.notes = "";
     if (!t.personalPacking || typeof t.personalPacking !== "object" || Array.isArray(t.personalPacking)) t.personalPacking = {};
     (t.packing || []).forEach(p => { if (!Array.isArray(p.personIds)) p.personIds = p.personId ? [p.personId] : []; });
@@ -4652,7 +4696,7 @@
     // update existing trips in place (preserves object refs held by open editors), add new ones.
     // Nested item arrays are merged by id so refs an open editor holds (e.g. a shopping item
     // being priced) stay live — otherwise the editor would write to a detached, replaced object.
-    const NESTED = ["people","weather","meals","shopping","roles","schedule","packing","guests","budget","settlements","checklist","todos","receipts"];
+    const NESTED = ["people","weather","meals","shopping","roles","schedule","packing","guests","budget","settlements","checklist","todos","receipts","removedPeople"];
     if (lt) {
       NESTED.forEach(k => { if (Array.isArray(rt[k])) rt[k] = mergeById(lt[k], rt[k]); });
       ["personalLists","personalPacking"].forEach(k => {
@@ -4665,6 +4709,8 @@
       if (!rt.lockHash) delete lt.lockHash;
       Object.assign(lt, rt);
     } else state.trips.push(rt);
+    const live = lt || rt;
+    if (healRemovedPeople(live)) { markPending(live.id); setTimeout(() => flushTrip(live.id), 0); }   // base = this server copy
   }
   function applyServerTrip(json) {
     const rt = parseOr(json); if (!rt || !rt.id) return;
