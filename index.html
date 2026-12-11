@@ -1132,7 +1132,7 @@
   const lastServer = {};   // tripId -> JSON of the trip as last seen from the server
   const editSeq = {};      // tripId -> local edit counter (detects edits made while an upload is in flight)
   const flushState = {};   // tripId -> "busy" | "again"
-  function savePending() {
+  function savePending(keepId) {   // keepId: the trip just marked — its base is given up last
     const put = () => { try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); return true; } catch (e) { return false; } };
     if (!put()) {
       // Storage full. A base copy is what lets the merge tell "we removed it" (e.g. a trip lock) from "it's new",
@@ -1141,11 +1141,12 @@
       try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf(WX_LS_PREFIX) === 0) wx.push(k); } } catch (e) {}
       wx.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
       let ok = wx.length > 0 && put();
-      // ...then blank the largest base copy, one at a time. Without a base the pending flag still holds,
-      // and the merge then keeps both sides' items.
+      // ...then blank the largest base copy of the OTHER trips, one at a time; the trip just marked goes last.
+      // Without a base the pending flag still holds, and the merge then keeps both sides' items.
       while (!ok) {
         let big = null;
-        Object.keys(pending).forEach(k => { if (pending[k] && (big === null || pending[k].length > pending[big].length)) big = k; });
+        Object.keys(pending).forEach(k => { if (k !== keepId && pending[k] && (big === null || pending[k].length > pending[big].length)) big = k; });
+        if (big === null && keepId != null && pending[keepId]) big = keepId;   // last resort
         if (big === null) break;   // every base is blank already (the old "blank everything" fallback)
         pending[big] = "";
         ok = put();
@@ -1158,7 +1159,7 @@
   function markPending(id) {
     if (isPlaceholder(id)) return;
     editSeq[id] = (editSeq[id] || 0) + 1;
-    if (!(id in pending)) { pending[id] = lastServer[id] || ""; savePending(); }
+    if (!(id in pending)) { pending[id] = lastServer[id] || ""; savePending(id); }
   }
   function parseOr(s) { if (!s) return undefined; try { return JSON.parse(s); } catch (e) { return undefined; } }
   function flushPending() { Object.keys(pending).forEach(flushTrip); }
@@ -3284,7 +3285,7 @@
     if (!back.length) return false;
     back.forEach(r => {
       t.people.push({ id: r.id, name: r.name || "", photo: r.photo || "" });
-      if (!t.guests.some(g => g && g.personId === r.id)) t.guests.push({id:uid(), personId:r.id, rsvp:"Yes", departure:"", carpool:"", driver:false});
+      if (!t.guests.some(g => g && g.personId === r.id)) t.guests.push({id:"g-" + r.id, personId:r.id, rsvp:"Yes", departure:"", carpool:"", driver:false});   // fixed id: every device heals to the same row
       if (!healToasted.has(r.id)) { healToasted.add(r.id); toast((r.name || "Someone") + " was added back — they're still part of the trip's money"); }
     });
     t.removedPeople = t.removedPeople.filter(r => back.indexOf(r) < 0);
