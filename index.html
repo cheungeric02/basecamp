@@ -1749,13 +1749,22 @@
       '<button class="seg'+(state.theme==="dark"?" on":"")+'" data-action="set-theme" data-theme="dark" title="Dark mode" aria-label="Dark mode">'+I.moon+'</button>' +
     '</div>';
   }
+  function isPastTrip(t) { if (!t || t.keepOnTop || !t.endDate) return false; const d = daysUntil(t.endDate); return d != null && d < 0; }
+  function tripOptionsHtml(activeId) {
+    const opt = t => { const locked = t.lockHash && !isTripUnlocked(t); return '<option value="'+t.id+'"'+(t.id===activeId?" selected":"")+'>'+esc(locked ? "🔒 " + t.name : t.name)+'</option>'; };
+    const trips = state.trips || [];
+    const top = trips.filter(t => t.keepOnTop);
+    const current = trips.filter(t => !t.keepOnTop && !isPastTrip(t));
+    const past = trips.filter(isPastTrip).slice().sort((a, b) => String(b.endDate).localeCompare(String(a.endDate)));
+    return top.concat(current).map(opt).join("") + (past.length ? '<optgroup label="Past trips">' + past.map(opt).join("") + '</optgroup>' : "");
+  }
   function renderSidebar(trip) {
     const c = counts(trip);
     const navList = NAV.concat(isAdmin() ? [{ id:"tracker", label:"Tracker", short:"Tracker", icon:I.tracker }] : []).concat([{ id:"settings", label:"Settings", short:"Settings", icon:I.settings }]);
     return '<aside class="sidebar">' +
       '<div class="trip-switch">' +
         '<select data-action="switch-trip" aria-label="Active trip">' +
-          state.trips.map(t => { const locked = t.lockHash && !isTripUnlocked(t); return '<option value="'+t.id+'"'+(t.id===trip.id?" selected":"")+'>'+esc(locked ? "🔒 " + t.name : t.name)+'</option>'; }).join("") +
+          tripOptionsHtml(trip.id) +
         '</select>' +
         '<div class="row">' +
           '<button class="btn sm" data-action="new-trip" style="flex:1">'+I.plus+' New trip</button>' +
@@ -1785,7 +1794,7 @@
     html += '<div class="section-title"><h3>Trip</h3></div>';
     html += '<div class="card card-pad" style="display:flex;flex-direction:column;gap:12px">' +
       '<select data-action="switch-trip" aria-label="Active trip" style="'+selStyle+'">' +
-        state.trips.map(t => { const locked = t.lockHash && !isTripUnlocked(t); return '<option value="'+t.id+'"'+(t.id===trip.id?" selected":"")+'>'+esc(locked ? "🔒 " + t.name : t.name)+'</option>'; }).join("") +
+        tripOptionsHtml(trip.id) +
       '</select>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
         '<button class="btn primary" data-action="new-trip">'+I.plus+' New trip</button>' +
@@ -4551,9 +4560,9 @@
   function editTrip() {
     const t = activeTrip();
     if (t && t.lockHash && !isTripUnlocked(t)) { promptTripPassword(t); return; }
-    const fields = tripFields.concat([]);
+    const fields = tripFields.concat([{ key:"keepOnTop", label:"Trip list", type:"checkbox", checkLabel:"Keep at top of the trip list" }]);
     openForm({ title:"Trip details", fields: fields, values: t, onSubmit: v => {
-      Object.assign(t, { name:v.name, location:v.location, site:v.site, parkPhone:v.parkPhone, startDate:v.startDate, endDate:v.endDate, checkin:v.checkin, checkout:v.checkout, lat:v.lat, lon:v.lon });
+      Object.assign(t, { name:v.name, location:v.location, site:v.site, parkPhone:v.parkPhone, startDate:v.startDate, endDate:v.endDate, checkin:v.checkin, checkout:v.checkout, lat:v.lat, lon:v.lon, keepOnTop:!!v.keepOnTop });
       wxMem = {}; save(); logActivity("updated the trip details"); render(); toast("Trip updated");
     }, extraFooter: true });
     // add a delete-trip control into the modal footer
