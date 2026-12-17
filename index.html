@@ -4587,11 +4587,100 @@
     { key:"lat", label:"Latitude (optional)", type:"number", placeholder:"e.g. 44.90", row:true },
     { key:"lon", label:"Longitude (optional)", type:"number", placeholder:"e.g. -77.21" },
   ];
+  // Copy the chosen parts of trip `src` into trip `dst` with fresh ids (newId). Pure apart from appending
+  // to dst: `src` is only read, never changed, and nothing is shared by reference. Never copies dates,
+  // money, receipts, lock, settlements, budget, schedule, weather, roles, notes, todos or checklist.
+  // opts: { people, packing, staples, meals, personal } — personal lists need people too.
+  function copyTripParts(src, dst, opts, newId) {
+    opts = opts || {};
+    const arr = a => Array.isArray(a) ? a : [];
+    const str = v => v == null ? "" : String(v);
+    const nn = v => str(v).trim().toLowerCase().replace(/\s+/g, " ");
+    const isO = o => !!o && typeof o === "object" && !Array.isArray(o);
+    const map = {};   // old person id -> new person id
+    const remap = ids => { const out = []; arr(ids).forEach(id => { const n = map[id]; if (n && out.indexOf(n) < 0) out.push(n); }); return out; };
+    ["people","guests","packing","shopping","meals"].forEach(k => { if (!Array.isArray(dst[k])) dst[k] = []; });
+    const n = { people: 0, packing: 0, staples: 0, meals: 0, personal: 0 };
+    if (opts.people) arr(src.people).forEach(p => {
+      if (!p || p.id == null || map[p.id]) return;
+      const pid = newId(); map[p.id] = pid;
+      const np = { id: pid, name: str(p.name), photo: str(p.photo) };
+      if (p.soloPhoto) np.soloPhoto = true;
+      dst.people.push(np);
+      dst.guests.push({ id: newId(), personId: pid, rsvp: "Yes", departure: "", carpool: "", driver: false });
+      n.people++;
+    });
+    if (opts.packing) arr(src.packing).forEach(p => {
+      if (!p || !str(p.item).trim()) return;
+      const ids = remap(Array.isArray(p.personIds) ? p.personIds : (p.personId ? [p.personId] : []));
+      const np = { id: newId(), item: str(p.item), category: str(p.category), packed: false, personIds: ids };
+      if (p.needed != null && p.needed !== "") np.needed = p.needed;
+      if (isO(p.qtys)) { const q = {}; Object.keys(p.qtys).forEach(old => { const nid = map[old]; if (nid && ids.indexOf(nid) >= 0) q[nid] = p.qtys[old]; }); if (Object.keys(q).length) np.qtys = q; }
+      dst.packing.push(np); n.packing++;
+    });
+    if (opts.staples) arr(src.shopping).forEach(s => {
+      if (!s || !str(s.item).trim() || s.mealId || s.forMeal) return;   // tied to a meal → not a staple
+      dst.shopping.push({ id: newId(), item: str(s.item), qty: str(s.qty), category: str(s.category), store: str(s.store),
+        mealId: "", forMeal: "", gotIt: false, price: "", paidBy: "", splitAmong: [], assignedIds: remap(s.assignedIds) });
+      n.staples++;
+    });
+    if (opts.meals) {
+      const seen = new Set(dst.meals.filter(m => m && !m.day).map(m => str(m.type) + "|" + nn(m.name)));
+      arr(src.meals).forEach(m => {
+        if (!m || !str(m.name).trim()) return;
+        const key = str(m.type) + "|" + nn(m.name); if (seen.has(key)) return; seen.add(key);
+        dst.meals.push({ id: newId(), day: "", type: str(m.type), name: str(m.name), personId: "", notes: str(m.notes) });
+        n.meals++;
+      });
+    }
+    if (opts.people && opts.personal && isO(src.personalLists)) {
+      if (!isO(dst.personalLists)) dst.personalLists = {};
+      if (!isO(dst.personalMerged)) dst.personalMerged = {};
+      Object.keys(map).forEach(old => {
+        const items = arr(src.personalLists[old]).filter(it => it && str(it.item).trim())
+          .map(it => ({ id: newId(), item: str(it.item), category: str(it.category), packed: false }));
+        if (items.length) { dst.personalLists[map[old]] = items; n.personal++; }
+      });
+    }
+    return n;
+  }
+  // Trips a new trip can copy from: not the placeholder, not locked; past trips first (newest end date), then the rest.
+  function copySourceTrips() {
+    const ok = (state.trips || []).filter(t => t && !isPlaceholder(t.id) && !(t.lockHash && !isTripUnlocked(t)));
+    const past = ok.filter(isPastTrip).sort((a, b) => String(b.endDate).localeCompare(String(a.endDate)));
+    return past.concat(ok.filter(t => !isPastTrip(t)));
+  }
+  function offerTripCopy(tripId, srcId) {
+    const src0 = state.trips.find(x => x.id === srcId); if (!src0) return;
+    openForm({ title: "Copy from " + (src0.name || "another trip"), submitLabel: "Copy", values: {}, fields: [
+      { key:"people", type:"checkbox", checkLabel:"People (with photos)" },
+      { key:"packing", type:"checkbox", checkLabel:"Group packing list" },
+      { key:"staples", type:"checkbox", checkLabel:"Shopping staples (items not tied to a meal)" },
+      { key:"meals", type:"checkbox", checkLabel:"Meal ideas (added with no day)" },
+      { key:"personal", type:"checkbox", checkLabel:"Personal lists", hint:"Tick People to copy personal lists." },
+    ], onSubmit: v => {
+      if (!v.people && !v.packing && !v.staples && !v.meals) return;
+      // re-find both trips: a sync merge may have replaced the objects while the form was open
+      const t = state.trips.find(x => x.id === tripId), src = state.trips.find(x => x.id === srcId);
+      if (!t || !src) { toast("Couldn't find that trip"); return; }
+      copyTripParts(src, t, { people: v.people, packing: v.packing, staples: v.staples, meals: v.meals, personal: v.people && v.personal }, uid);
+      save(); if (state.activeId !== t.id) { markPending(t.id); flushTrip(t.id); }
+      logActivity("copied from “"+(src.name||"")+"”"); render(); toast("Copied from "+(src.name||"the other trip"));
+    }});
+    const ov = document.getElementById("overlay");
+    const pe = ov && ov.querySelector('[name="people"]'), pl = ov && ov.querySelector('[name="personal"]');
+    if (pe && pl) { const sync = () => { pl.disabled = !pe.checked; if (!pe.checked) pl.checked = false; }; pe.addEventListener("change", sync); sync(); }
+  }
   function newTrip() {
-    openForm({ title:"New trip", submitLabel:"Create trip", fields: tripFields, values:{}, validate: validateTripDates, onSubmit: v => {
+    const sources = copySourceTrips();
+    const fields = sources.length ? tripFields.concat([{ key:"copyFrom", label:"Copy from another trip", type:"select",
+      options: [{ value:"", label:"Start fresh" }].concat(sources.map(x => ({ value: x.id, label: x.name || "Untitled trip" }))),
+      hint:"You'll pick what to bring over next." }]) : tripFields;
+    openForm({ title:"New trip", submitLabel:"Create trip", fields: fields, values:{}, validate: validateTripDates, onSubmit: v => {
       const t = blankTrip(v.name); t.location=v.location; t.site=v.site; t.parkPhone=v.parkPhone; t.startDate=v.startDate; t.endDate=v.endDate; t.checkin=v.checkin; t.checkout=v.checkout; t.lat=v.lat; t.lon=v.lon;
       state.trips.push(t); state.activeId = t.id; ui.section = "overview"; save(); logActivity("created trip “"+v.name+"”"); render();
       toast("Trip created — add your crew in Guests");
+      if (v.copyFrom) offerTripCopy(t.id, v.copyFrom);
     }});
   }
   // After the start date changes, offer to move dated meals / schedule (and manual weather) by the same number of days.
