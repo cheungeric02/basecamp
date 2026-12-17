@@ -485,7 +485,7 @@
     border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); z-index: 1; }
   .modal-head h3 { font-family: var(--font-display); font-size: 1.25rem; }
   .modal-body { padding: 20px; display: flex; flex-direction: column; gap: 15px; }
-  .modal-foot { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px;
+  .modal-foot { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px;
     position: sticky; bottom: 0; background: var(--surface); }
   .field { display: flex; flex-direction: column; gap: 6px; }
   .field.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -1493,8 +1493,8 @@
         '<div class="modal-head"><h3>'+esc(opts.title)+'</h3>' +
           '<button class="icon-btn" data-close>'+I.x+'</button></div>' +
         '<form id="modalForm"><div class="modal-body">'+fieldsHtml+'</div>' +
-        '<p class="form-err" role="alert" style="display:none;margin:0;padding:0 20px 8px;color:var(--danger);font-size:13px"></p>' +
         '<div class="modal-foot">' +
+          '<p class="form-err" role="alert" style="display:none;flex-basis:100%;margin:0;color:var(--danger);font-size:13px"></p>' +
           (opts.onDelete ? '<button type="button" class="btn '+(opts.deleteClass!=null?opts.deleteClass:'danger')+'" data-del style="margin-right:auto">'+(opts.deleteIcon||I.trash)+' '+esc(opts.deleteLabel||'Delete')+'</button>' : "") +
           '<button type="button" class="btn ghost" data-close>Cancel</button>' +
           '<button type="submit" class="btn primary">'+esc(opts.submitLabel||"Save")+'</button>' +
