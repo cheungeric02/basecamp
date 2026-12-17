@@ -1026,6 +1026,8 @@
   }
   function esc(s) { return String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
   function money(n) { const v = Number(n)||0; return "$" + v.toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}); }
+  // Round a dollar amount to the cent (half away from zero; 10.005 -> 10.01 despite float error). Used when SAVING amounts only — old stored values are left alone and money() rounds them for display.
+  function cents(n) { const v = Number(n)||0; const a = Math.abs(v); let r = Math.round(Number(a + "e2")); if (!isFinite(r)) r = Math.round(a*100); return r ? (v < 0 ? -r : r) / 100 : 0; }
 
   /* ---------- State ---------- */
   let state = null;
@@ -3248,12 +3250,18 @@
     debtors.sort((a,b)=>b.amt-a.amt); creditors.sort((a,b)=>b.amt-a.amt);
     const out = []; let i=0, j=0;
     while (i < debtors.length && j < creditors.length) {
-      const pay = Math.min(debtors[i].amt, creditors[j].amt);
+      const pay = cents(Math.min(debtors[i].amt, creditors[j].amt));
       out.push({ fromId: debtors[i].id, toId: creditors[j].id, fromName: personName(trip,debtors[i].id), toName: personName(trip,creditors[j].id), amount: pay });
-      debtors[i].amt -= pay; creditors[j].amt -= pay;
+      debtors[i].amt = cents(debtors[i].amt - pay); creditors[j].amt = cents(creditors[j].amt - pay);
       if (debtors[i].amt < 0.01) i++; if (creditors[j].amt < 0.01) j++;
     }
     return out;
+  }
+  // "Record a payment" form check: between one cent and the suggested amount (half-cent tolerance).
+  function paymentAmountError(v, suggested) {
+    const raw = String((v && v.amount) == null ? "" : v.amount).trim(); const n = Number(raw);
+    if (raw === "" || !isFinite(n) || cents(n) <= 0 || cents(n) > suggested + 0.005) return "Enter an amount between $0.01 and "+money(suggested)+".";
+    return "";
   }
   // Is this person tied up in the trip's money? Removing them would change everyone else's shares,
   // so removal is refused until it's all cleared. Only "live" money counts — the same expenses and
@@ -3571,14 +3579,22 @@
         save(); logActivity("removed "+p.name+" from the crew"); render(); toast("Removed"); }, "Remove"); },
 
     // budget
-    "add-expense": () => { const t = activeTrip(); if(!t.people.length){toast("Add people first");return;} openForm({ title:"Add expense", fields: expenseFields(t), values:{ paidBy:(t.people[0]||{}).id, splitAmong:t.people.map(p=>p.id) }, onSubmit: v => { t.budget.push({id:uid(), description:v.description, amount:Number(v.amount)||0, paidBy:v.paidBy, date:v.date, splitAmong:v.splitAmong}); save(); logActivity("added expense “"+v.description+"” ("+money(Number(v.amount)||0)+")"); render(); toast("Expense added"); } }); },
-    "edit-expense": (el) => { const t = activeTrip(); const e = findById(t.budget, el.dataset.id); openForm({ title:"Edit expense", fields: expenseFields(t), values:e, onSubmit: v => { Object.assign(e, {description:v.description, amount:Number(v.amount)||0, paidBy:v.paidBy, date:v.date, splitAmong:v.splitAmong}); save(); logActivity("edited expense “"+e.description+"”"); render(); }, onDelete: () => delItem("budget", e.id, "Delete this expense?") }); },
+    "add-expense": () => { const t = activeTrip(); if(!t.people.length){toast("Add people first");return;} openForm({ title:"Add expense", fields: expenseFields(t), values:{ paidBy:(t.people[0]||{}).id, splitAmong:t.people.map(p=>p.id) }, onSubmit: v => { t.budget.push({id:uid(), description:v.description, amount:cents(v.amount), paidBy:v.paidBy, date:v.date, splitAmong:v.splitAmong}); save(); logActivity("added expense “"+v.description+"” ("+money(cents(v.amount))+")"); render(); toast("Expense added"); } }); },
+    "edit-expense": (el) => { const t = activeTrip(); const e = findById(t.budget, el.dataset.id); openForm({ title:"Edit expense", fields: expenseFields(t), values:e, onSubmit: v => { Object.assign(e, {description:v.description, amount:cents(v.amount), paidBy:v.paidBy, date:v.date, splitAmong:v.splitAmong}); save(); logActivity("edited expense “"+e.description+"”"); render(); }, onDelete: () => delItem("budget", e.id, "Delete this expense?") }); },
     "del-expense": (el) => delItem("budget", el.dataset.id, "Delete this expense?"),
-    "settle-pay": (el) => { const t = activeTrip(); const fromId = el.dataset.from, toId = el.dataset.to, amt = Number(el.dataset.amt)||0; const fromN = personName(t, fromId)||"Someone", toN = personName(t, toId)||"someone";
-      confirmDialog("Mark as settled?", fromN+" paid "+toN+" "+money(amt)+". This clears it from who-owes-whom (you can undo it below).", () => {
-        if (!Array.isArray(t.settlements)) t.settlements = [];
-        t.settlements.push({ id:uid(), fromId, toId, amount:amt, date:todayISO() });
-        save(); logActivity(fromN+" settled up "+money(amt)+" with "+toN); render(); toast("Marked settled"); }, "Mark settled", "primary"); },
+    "settle-pay": (el) => { const t = activeTrip(); const tid = t.id; const fromId = el.dataset.from, toId = el.dataset.to, sug = cents(el.dataset.amt); const fromN = personName(t, fromId)||"Someone", toN = personName(t, toId)||"someone";
+      if (!(sug > 0)) return;
+      openForm({ title:"Record a payment", submitLabel:"Record payment",
+        fields: [{ key:"amount", label:"Amount ($)", type:"number", required:true, placeholder:"0.00", hint:"From "+fromN+" to "+toN }],
+        values: { amount: sug.toFixed(2) },
+        validate: v => paymentAmountError(v, sug),
+        onSubmit: v => {
+          const amt = cents(v.amount); if (!(amt > 0)) return;
+          // re-resolve: a sync merge while the form was open may have replaced the trip object
+          const tt = state.trips.find(x => x.id === tid) || activeTrip();
+          if (!Array.isArray(tt.settlements)) tt.settlements = [];
+          tt.settlements.push({ id:uid(), fromId, toId, amount:amt, date:todayISO() });
+          save(); logActivity(fromN+" settled up "+money(amt)+" with "+toN); render(); toast(amt < sug ? "Payment recorded" : "Marked settled"); } }); },
     "unsettle-pay": (el) => { const t = activeTrip(); if (!Array.isArray(t.settlements)) return; const s = findById(t.settlements, el.dataset.id); const label = s ? ((personName(t,s.fromId)||"?")+" → "+(personName(t,s.toId)||"?")+" "+money(s.amount)) : "this payment";
       confirmDialog("Undo payment?", "Remove the settled payment ("+label+")? It'll go back into who-owes-whom.", () => { t.settlements = t.settlements.filter(x=>x.id!==el.dataset.id); save(); render(); toast("Payment removed"); }, "Undo it", "primary"); },
     "view-receipt-id": (el) => { const t = activeTrip(); const r = findById(t.receipts||[], el.dataset.id); if (r) viewReceipt(t, r); },
@@ -3754,7 +3770,7 @@
       onSubmit: v => {
         // Re-resolve by id: a sync echo may have replaced the item object since the modal opened.
         const cur = findById(activeTrip().shopping, s.id) || s;
-        cur.price = (v.price === "" ? "" : (Number(v.price)||0));
+        cur.price = (v.price === "" ? "" : cents(v.price));
         cur.paidBy = v.paidBy; cur.splitAmong = v.splitAmong;
         save(); render();
         if (Number(cur.price) > 0) { logActivity("priced “"+cur.item+"” at "+money(cur.price)); toast(money(cur.price)+" added to the split"); }
