@@ -757,10 +757,16 @@
   //    Small follow-ups & fixes DON'T get a new display version: add a bullet to the top entry and set its v to the new build.
   //  PATCH_NOTES: newest-first, ONE entry per display version: { v:<last build in that version>, ver:"3.2", date, title, notes:[] }.
   //  The top entry's v must always === APP_VERSION. What's New pops up only when the DISPLAY version changes.
-  const APP_VERSION = 28;
+  const APP_VERSION = 29;
   // Namespaced so it doesn't collide with other apps sharing this github.io origin's localStorage.
   const SEEN_VER_KEY = "basecamp_lastSeenVer";
   const PATCH_NOTES = [
+    { v: 29, ver: "3.6", date: "2026-12-17", title: "Trip tools", notes: [
+      "Finished trips move into a \"Past trips\" group at the bottom of the trip list the day after they end. Tick \"Keep at top\" in Trip details to keep one up front.",
+      "Making a new trip? Copy people, packing, shopping staples, meal ideas and personal lists from another trip — you pick what to bring over.",
+      "Changing a trip's start date now offers to move its meals and schedule to match, and an end date before the start date is caught.",
+      "Money is kept to the cent, and \"Settled up\" now lets you record part of a payment — the rest stays on who-owes-whom.",
+    ] },
     { v: 28, ver: "3.5", date: "2026-12-10", title: "Nothing gets lost", notes: [
       "Basecamp now saves a copy of every trip each day. An admin can bring back any one trip from the last 30 days.",
       "Deleted a trip by mistake? It waits in Settings → Recently deleted for 30 days, and anyone can bring it back.",
