@@ -2249,7 +2249,7 @@
   function mealFields(trip) {
     const days = tripDays(trip);
     return [
-      { key:"day", label:"Day", type:"select", options: () => (days.length?days:[""]).map(d => ({value:d, label: d?fmtDate(d,"long"):"Unscheduled"})) },
+      { key:"day", label:"Day", type:"select", options: () => (days.length?days.concat([""]):[""]).map(d => ({value:d, label: d?fmtDate(d,"long"):"Unscheduled"})) },
       { key:"type", label:"Meal", type:"select", options:["Breakfast","Lunch","Dinner","Snack","Drinks"] },
       { key:"name", label:"Dish / menu", type:"text", required:true, placeholder:"e.g. Steak BBQ" },
       { key:"notes", label:"Notes", type:"textarea", placeholder:"Prep or dietary notes… (add ingredients from the meal's Ingredients list)" },
@@ -4710,11 +4710,11 @@
     const t = activeTrip();
     if (t && t.lockHash && !isTripUnlocked(t)) { promptTripPassword(t); return; }
     const fields = tripFields.concat([{ key:"keepOnTop", label:"Trip list", type:"checkbox", checkLabel:"Keep at top of the trip list" }]);
+    const openStart = t.startDate || "";
     openForm({ title:"Trip details", fields: fields, values: t, validate: validateTripDates, onSubmit: v => {
-      const oldStart = t.startDate || "";
       Object.assign(t, { name:v.name, location:v.location, site:v.site, parkPhone:v.parkPhone, startDate:v.startDate, endDate:v.endDate, checkin:v.checkin, checkout:v.checkout, lat:v.lat, lon:v.lon, keepOnTop:!!v.keepOnTop });
       wxMem = {}; save(); logActivity("updated the trip details"); render(); toast("Trip updated");
-      offerDateShift(t.id, oldStart, v.startDate || "");
+      if ((v.startDate || "") !== openStart) offerDateShift(t.id, openStart, v.startDate || "");
     }, extraFooter: true });
     // add a delete-trip control into the modal footer
     if (state.trips.length > 1) {
