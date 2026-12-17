@@ -962,6 +962,22 @@
     return Math.round((d - now) / 86400000);
   }
   function todayISO() { const n = new Date(); return n.getFullYear()+"-"+String(n.getMonth()+1).padStart(2,"0")+"-"+String(n.getDate()).padStart(2,"0"); }
+  // Shift a YYYY-MM-DD date by n local calendar days ("" / non-dates are returned unchanged).
+  function shiftISO(s, n) {
+    if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const [y,m,d] = s.split("-").map(Number); const dt = new Date(y, m-1, d+n);
+    return dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0");
+  }
+  // Whole calendar days from ISO date a to ISO date b (null if either is missing).
+  function isoDayDiff(a, b) {
+    const re = /^\d{4}-\d{2}-\d{2}$/; if (!re.test(a||"") || !re.test(b||"")) return null;
+    const [y1,m1,d1] = a.split("-").map(Number), [y2,m2,d2] = b.split("-").map(Number);
+    return Math.round((Date.UTC(y2,m2-1,d2) - Date.UTC(y1,m1-1,d1)) / 86400000);
+  }
+  function validateTripDates(v) {
+    if (v.startDate && v.endDate && v.endDate < v.startDate) return "The end date can't be before the start date.";
+    return "";
+  }
   function initials(name) { return (name||"?").trim().split(/\s+/).map(w=>w[0]).slice(0,2).join("").toUpperCase(); }
   function avatarOf(person, cls) { cls = cls ? (" "+cls) : "";
     if (person && !person.photo) { const ph = photoElsewhere(person); if (ph) person = { name: person.name, photo: ph }; }
@@ -1469,6 +1485,7 @@
         '<div class="modal-head"><h3>'+esc(opts.title)+'</h3>' +
           '<button class="icon-btn" data-close>'+I.x+'</button></div>' +
         '<form id="modalForm"><div class="modal-body">'+fieldsHtml+'</div>' +
+        '<p class="form-err" role="alert" style="display:none;margin:0;padding:0 20px 8px;color:var(--danger);font-size:13px"></p>' +
         '<div class="modal-foot">' +
           (opts.onDelete ? '<button type="button" class="btn '+(opts.deleteClass!=null?opts.deleteClass:'danger')+'" data-del style="margin-right:auto">'+(opts.deleteIcon||I.trash)+' '+esc(opts.deleteLabel||'Delete')+'</button>' : "") +
           '<button type="button" class="btn ghost" data-close>Cancel</button>' +
@@ -1520,6 +1537,10 @@
         }
       });
       if (bad) { bad.focus(); bad.style.borderColor = "var(--danger)"; toast("Please fill in the required fields"); return; }
+      const errEl = overlay.querySelector(".form-err");
+      const err = typeof opts.validate === "function" ? opts.validate(out) : "";
+      if (err) { if (errEl) { errEl.textContent = err; errEl.style.display = ""; } return; }
+      if (errEl) errEl.style.display = "none";
       closeModal();
       opts.onSubmit(out);
     });
@@ -4551,19 +4572,38 @@
     { key:"lon", label:"Longitude (optional)", type:"number", placeholder:"e.g. -77.21" },
   ];
   function newTrip() {
-    openForm({ title:"New trip", submitLabel:"Create trip", fields: tripFields, values:{}, onSubmit: v => {
+    openForm({ title:"New trip", submitLabel:"Create trip", fields: tripFields, values:{}, validate: validateTripDates, onSubmit: v => {
       const t = blankTrip(v.name); t.location=v.location; t.site=v.site; t.parkPhone=v.parkPhone; t.startDate=v.startDate; t.endDate=v.endDate; t.checkin=v.checkin; t.checkout=v.checkout; t.lat=v.lat; t.lon=v.lon;
       state.trips.push(t); state.activeId = t.id; ui.section = "overview"; save(); logActivity("created trip “"+v.name+"”"); render();
       toast("Trip created — add your crew in Guests");
     }});
   }
+  // After the start date changes, offer to move dated meals / schedule (and manual weather) by the same number of days.
+  function offerDateShift(tripId, oldStart, newStart) {
+    const n = isoDayDiff(oldStart, newStart); if (!n) return;
+    const t0 = state.trips.find(x => x.id === tripId); if (!t0) return;
+    const isDay = d => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    const nm = (t0.meals||[]).filter(m => m && isDay(m.day)).length, ns = (t0.schedule||[]).filter(e => e && isDay(e.day)).length;
+    if (!nm && !ns) return;
+    const parts = []; if (nm) parts.push(nm+" meal"+(nm===1?"":"s")); if (ns) parts.push(ns+" schedule item"+(ns===1?"":"s"));
+    const a = Math.abs(n);
+    confirmDialog("Move meals and schedule?", "Move "+parts.join(" and ")+" "+a+" day"+(a===1?"":"s")+" "+(n>0?"later":"earlier")+" to match the new dates?", () => {
+      const t = state.trips.find(x => x.id === tripId); if (!t) return;
+      (t.meals||[]).forEach(m => { if (m && isDay(m.day)) m.day = shiftISO(m.day, n); });
+      (t.schedule||[]).forEach(e => { if (e && isDay(e.day)) e.day = shiftISO(e.day, n); });
+      (t.weather||[]).forEach(w => { if (w && isDay(w.date)) w.date = shiftISO(w.date, n); });
+      save(); logActivity("moved meals and schedule "+a+" day"+(a===1?"":"s")+" "+(n>0?"later":"earlier")); render(); toast("Moved");
+    }, "Move", "primary");
+  }
   function editTrip() {
     const t = activeTrip();
     if (t && t.lockHash && !isTripUnlocked(t)) { promptTripPassword(t); return; }
     const fields = tripFields.concat([{ key:"keepOnTop", label:"Trip list", type:"checkbox", checkLabel:"Keep at top of the trip list" }]);
-    openForm({ title:"Trip details", fields: fields, values: t, onSubmit: v => {
+    openForm({ title:"Trip details", fields: fields, values: t, validate: validateTripDates, onSubmit: v => {
+      const oldStart = t.startDate || "";
       Object.assign(t, { name:v.name, location:v.location, site:v.site, parkPhone:v.parkPhone, startDate:v.startDate, endDate:v.endDate, checkin:v.checkin, checkout:v.checkout, lat:v.lat, lon:v.lon, keepOnTop:!!v.keepOnTop });
       wxMem = {}; save(); logActivity("updated the trip details"); render(); toast("Trip updated");
+      offerDateShift(t.id, oldStart, v.startDate || "");
     }, extraFooter: true });
     // add a delete-trip control into the modal footer
     if (state.trips.length > 1) {
